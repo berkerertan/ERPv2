@@ -26,6 +26,12 @@ public sealed class SalesShipmentsController(ErpDbContext db) : ControllerBase
             .OrderBy(w => w.ShipDateUtc).Select(w => new
             {
                 w.Id, w.WaybillNo, w.ShipDateUtc,
+                delivered = w.Status == WaybillStatus.Delivered,
+                lines = w.Items.Select(item => new
+                {
+                    item.Id, item.ProductId, item.Quantity,
+                    returned = db.ReturnItems.Where(r => r.WaybillItemId == item.Id).Sum(r => (decimal?)r.Quantity) ?? 0m
+                }).ToList(),
                 invoiceId = invoices.Where(i => i.WaybillId == w.Id || i.WaybillId == null).Select(i => (Guid?)i.Id).FirstOrDefault()
             }).ToListAsync(token);
         return Ok(documents);

@@ -312,6 +312,19 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     CREATE INDEX IX_Invoices_WaybillId ON Invoices (WaybillId);
                     """);
             }
+            var missingReturnLink = await dbContext.Database.SqlQueryRaw<int>(
+                """
+                SELECT COUNT(*) AS Value FROM sqlite_master
+                WHERE type = 'table' AND name = 'ReturnItems'
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('ReturnItems') WHERE name = 'WaybillItemId')
+                """).SingleAsync();
+            if (missingReturnLink > 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE ReturnItems ADD COLUMN WaybillItemId TEXT NULL REFERENCES WaybillItems(Id) ON DELETE RESTRICT;
+                    CREATE INDEX IX_ReturnItems_WaybillItemId ON ReturnItems (WaybillItemId);
+                    """);
+            }
             await transaction.CommitAsync();
             return;
         }

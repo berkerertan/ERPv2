@@ -63,10 +63,24 @@ public sealed class BulkProductUpdateTests
         Assert.Equal(0, full.RootElement[0].GetProperty("remaining").GetDecimal());
         using var stock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
         Assert.Equal(2, stock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == productId).GetProperty("balance").GetDecimal());
+        var shipmentLine = docs.RootElement.EnumerateArray().Single(doc => doc.GetProperty("id").GetGuid() == key)
+            .GetProperty("lines")[0].GetProperty("id").GetGuid();
+        var returnKey = Guid.NewGuid();
+        Task<HttpResponseMessage> Receive(Guid requestId, decimal quantity) =>
+            client.PostAsJsonAsync($"/api/returns/from-shipment-line/{shipmentLine}", new { requestId, quantity });
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(returnKey, 1)).StatusCode);
+        (await client.PostAsync($"/api/waybills/{key}/deliver", null)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Created, (await Receive(returnKey, 1)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.OK, (await Receive(returnKey, 1)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(Guid.NewGuid(), 3)).StatusCode);
+        using var updatedAccount = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyerId));
+        Assert.Equal(35, updatedAccount.RootElement.GetProperty("currentBalance").GetDecimal());
+        using var updatedStock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.Equal(3, updatedStock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == productId).GetProperty("balance").GetDecimal());
         var duplicateLines = await client.PostAsJsonAsync("/api/sales-orders", new
         {
             orderNo = "SEVK-02", warehouseId, customerCariAccountId = buyerId,
-            items = new[] { new { productId, quantity = 2, unitPrice = 5 }, new { productId, quantity = 2, unitPrice = 7 } }
+            items = new[] { new { productId, quantity = 3, unitPrice = 5 }, new { productId, quantity = 2, unitPrice = 7 } }
         });
         duplicateLines.EnsureSuccessStatusCode();
         var rejected = await client.PostAsync("/api/sales-orders/" + await DeserializeGuidAsync(duplicateLines) + "/approve", null);

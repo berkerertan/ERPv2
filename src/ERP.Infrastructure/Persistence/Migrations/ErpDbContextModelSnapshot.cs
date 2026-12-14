@@ -2618,6 +2618,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<Guid?>("WaybillItemId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ProductId");
@@ -2625,6 +2628,8 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("ReturnId");
 
                     b.HasIndex("TenantAccountId");
+
+                    b.HasIndex("WaybillItemId");
 
                     b.ToTable("ReturnItems", (string)null);
                 });
@@ -4082,6 +4087,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasForeignKey("TenantAccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("ERP.Domain.Entities.WaybillItem", null)
+                        .WithMany()
+                        .HasForeignKey("WaybillItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("ERP.Domain.Entities.SalesOrder", b =>
