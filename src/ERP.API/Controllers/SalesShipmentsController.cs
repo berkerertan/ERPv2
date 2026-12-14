@@ -30,7 +30,13 @@ public sealed class SalesShipmentsController(ErpDbContext db) : ControllerBase
                 lines = w.Items.Select(item => new
                 {
                     item.Id, item.ProductId, item.Quantity,
-                    returned = db.ReturnItems.Where(r => r.WaybillItemId == item.Id).Sum(r => (decimal?)r.Quantity) ?? 0m
+                    returned = db.ReturnItems.Where(r => r.WaybillItemId == item.Id).Sum(r => (decimal?)r.Quantity) ?? 0m,
+                    receipts = db.ReturnItems.Where(r => r.WaybillItemId == item.Id).Select(r => new
+                    {
+                        r.ReturnId, r.Quantity,
+                        invoiceId = db.Invoices.Where(i => i.ReturnId == r.ReturnId && i.Status != InvoiceStatus.Cancelled)
+                            .Select(i => (Guid?)i.Id).FirstOrDefault()
+                    }).ToList()
                 }).ToList(),
                 invoiceId = invoices.Where(i => i.WaybillId == w.Id || i.WaybillId == null).Select(i => (Guid?)i.Id).FirstOrDefault()
             }).ToListAsync(token);

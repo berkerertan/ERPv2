@@ -360,6 +360,49 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
 
         return Created($"/api/invoices/{invoice.Id}", MapInvoice(invoice));
     }
+    [HttpPost("from-return/{returnId:guid}")]
+    public async Task<ActionResult<InvoiceDto>> CreateFromReturn(Guid returnId,
+        [FromBody] CreateInvoiceFromOrderRequest request, CancellationToken cancellationToken)
+    {
+        if (!Enum.IsDefined(request.InvoiceType)) return BadRequest("Geçerli bir fatura tipi seçin.");
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var receipt = await dbContext.Returns.Include(r => r.Items).SingleOrDefaultAsync(r => r.Id == returnId, cancellationToken);
+        if (receipt is null) return NotFound();
+        if (receipt.Status != ReturnStatus.Approved || receipt.Type != ReturnType.Sales ||
+            receipt.Items.Count == 0 || receipt.Items.Any(i => !i.WaybillItemId.HasValue))
+            return Conflict("Teslim edilmiş satış irsaliyesine bağlı bir iade seçin.");
+        if (await dbContext.Invoices.AnyAsync(i => i.ReturnId == returnId && i.Status != InvoiceStatus.Cancelled, cancellationToken))
+            return Conflict("Bu iadeye bağlı fatura zaten var.");
+
+        var account = await dbContext.CariAccounts.SingleOrDefaultAsync(c => c.Id == receipt.CariAccountId, cancellationToken);
+        var ids = receipt.Items.Select(i => i.ProductId).Distinct().ToList();
+        var products = await dbContext.Products.Where(p => ids.Contains(p.Id)).ToDictionaryAsync(p => p.Id, cancellationToken);
+        if (account is null || products.Count != ids.Count) return Conflict("İadenin cari hesabı veya ürünleri bulunamadı.");
+
+        var invoice = new Invoice
+        {
+            ReturnId = receipt.Id,
+            InvoiceNumber = NormalizeInvoiceNumber(request.InvoiceNumber),
+            InvoiceType = request.InvoiceType,
+            InvoiceCategory = InvoiceCategory.Iade,
+            CariAccountId = account.Id,
+            CariAccountName = account.Name,
+            TaxNumber = NormalizeTaxNumber(request.TaxNumber),
+            IssueDateUtc = request.IssueDate ?? DateTime.UtcNow,
+            Notes = request.Notes
+        };
+        invoice.Items = BuildItemsFromOrder(invoice.Id, receipt.Items, products, i => i.ProductId, i => i.Quantity,
+            i => i.UnitPrice, out var subtotal, out var taxTotal, out var discountTotal, out var grandTotal);
+        invoice.Subtotal = subtotal;
+        invoice.TaxTotal = taxTotal;
+        invoice.DiscountTotal = discountTotal;
+        invoice.GrandTotal = grandTotal;
+        dbContext.Invoices.Add(invoice);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Created($"/api/invoices/{invoice.Id}", MapInvoice(invoice));
+    }
+
     [HttpPut("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateInvoiceRequest request, CancellationToken cancellationToken)
@@ -373,7 +416,8 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return NotFound();
         }
 
-        if (invoice.WaybillId.HasValue) return Conflict("İrsaliyeden oluşan taslağı değiştirmek için taslağı silip yeniden oluşturun.");
+        if (invoice.WaybillId.HasValue || invoice.ReturnId.HasValue)
+            return Conflict("Kaynak belgeye bağlı taslağı değiştirmek için taslağı silip yeniden oluşturun.");
         if (invoice.Status != InvoiceStatus.Draft)
         {
             return BadRequest("Only draft invoices can be updated.");
@@ -851,7 +895,8 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             invoice.CreatedAtUtc,
             invoice.SalesOrderId,
             invoice.PurchaseOrderId,
-            invoice.WaybillId);
+            invoice.WaybillId,
+            invoice.ReturnId);
     private static InvoiceItemDto MapItem(InvoiceItem item)
         => new(
             item.Id,

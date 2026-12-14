@@ -1209,6 +1209,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("PurchaseOrderId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("ReturnId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid?>("SalesOrderId")
                         .HasColumnType("uniqueidentifier");
 
@@ -1247,6 +1250,8 @@ namespace ERP.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("PurchaseOrderId");
 
+                    b.HasIndex("ReturnId");
+
                     b.HasIndex("SalesOrderId");
 
                     b.HasIndex("TenantAccountId");
@@ -1256,6 +1261,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantAccountId", "PurchaseOrderId")
                         .IsUnique()
                         .HasFilter("[PurchaseOrderId] IS NOT NULL AND [IsDeleted] = 0");
+
+                    b.HasIndex("TenantAccountId", "ReturnId")
+                        .IsUnique()
+                        .HasFilter("[ReturnId] IS NOT NULL AND [IsDeleted] = 0 AND [Status] <> 5");
 
                     b.HasIndex("TenantAccountId", "SalesOrderId")
                         .IsUnique()
@@ -3778,6 +3787,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasOne("ERP.Domain.Entities.PurchaseOrder", null)
                         .WithMany()
                         .HasForeignKey("PurchaseOrderId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("ERP.Domain.Entities.Return", null)
+                        .WithMany()
+                        .HasForeignKey("ReturnId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("ERP.Domain.Entities.SalesOrder", null)

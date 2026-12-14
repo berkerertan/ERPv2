@@ -73,6 +73,17 @@ public sealed class BulkProductUpdateTests
         Assert.Equal(System.Net.HttpStatusCode.Created, (await Receive(returnKey, 1)).StatusCode);
         Assert.Equal(System.Net.HttpStatusCode.OK, (await Receive(returnKey, 1)).StatusCode);
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(Guid.NewGuid(), 3)).StatusCode);
+        var returnInvoicePath = $"/api/invoices/from-return/{returnKey}";
+        using var returnInvoiceResponse = await client.PostAsJsonAsync(returnInvoicePath, new { invoiceType = 2 });
+        Assert.Equal(System.Net.HttpStatusCode.Created, returnInvoiceResponse.StatusCode);
+        using var returnInvoice = JsonDocument.Parse(await returnInvoiceResponse.Content.ReadAsStringAsync());
+        Assert.Equal(returnKey, returnInvoice.RootElement.GetProperty("returnId").GetGuid());
+        Assert.Equal(5, returnInvoice.RootElement.GetProperty("grandTotal").GetDecimal());
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(returnInvoicePath, new { invoiceType = 2 })).StatusCode);
+        using var updatedDocs = JsonDocument.Parse(await client.GetStringAsync(path + "/shipments/documents"));
+        var receipt = updatedDocs.RootElement.EnumerateArray().Single(doc => doc.GetProperty("id").GetGuid() == key)
+            .GetProperty("lines")[0].GetProperty("receipts")[0];
+        Assert.Equal(returnInvoice.RootElement.GetProperty("id").GetGuid(), receipt.GetProperty("invoiceId").GetGuid());
         using var updatedAccount = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyerId));
         Assert.Equal(35, updatedAccount.RootElement.GetProperty("currentBalance").GetDecimal());
         using var updatedStock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
