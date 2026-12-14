@@ -397,7 +397,10 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             request.TypeColumn, request.RiskLimitColumn, request.MaturityDaysColumn, request.DefaultType, request.CodePrefix);
         using var stream = new MemoryStream();
         await request.File.CopyToAsync(stream, cancellationToken);
-        return Ok(await mediator.Send(new ImportCariAccountsCommand(stream.ToArray(), request.UpsertExisting, mapping), cancellationToken));
+        var result = await mediator.Send(new ImportCariAccountsCommand(stream.ToArray(), request.UpsertExisting, mapping), cancellationToken);
+        HttpContext.Features.Set(new ActivityLoggingMiddleware.OperationSummary(
+            $"Cari kart aktarımı • {result.CreatedCount} oluşturuldu, {result.UpdatedCount} güncellendi, {result.SkippedCount} atlandı, {result.FailedCount} hatalı."));
+        return Ok(result);
     }
 
     [HttpPost("buyers/import-excel")]
@@ -533,6 +536,8 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             }
         }
 
+        HttpContext.Features.Set(new ActivityLoggingMiddleware.OperationSummary(
+            $"Toplu alıcı aktarımı • {results.Count} dosya, {createdCariCount} yeni cari, {totalCreatedCount} yeni borç kalemi, {totalFailedCount} hata."));
         return Ok(new BuyerDebtItemsBatchImportResult(
             request.Files.Count,
             results.Count,
@@ -572,6 +577,8 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
 
         var command = new ImportCariDebtItemsCommand(cariAccountId, memoryStream.ToArray(), request.ReplaceExisting, mapping);
         var response = await mediator.Send(command, cancellationToken);
+        HttpContext.Features.Set(new ActivityLoggingMiddleware.OperationSummary(
+            $"Borç kalemi aktarımı • {response.CreatedCount} oluşturuldu, {response.FailedCount} hatalı."));
 
         return Ok(response);
     }

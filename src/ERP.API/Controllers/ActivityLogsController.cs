@@ -247,6 +247,7 @@ public sealed class ActivityLogsController(
             var lowered = module.Trim().ToLowerInvariant();
             query = lowered switch
             {
+                "aktarım" or "import" => query.Where(x => x.HttpMethod == "POST" && x.Path.Contains("/import")),
                 "satın alma" or "satinalma" or "purchase" => query.Where(x => x.Path.ToLower().Contains("/purchase-orders")),
                 "satış" or "satis" or "sales" => query.Where(x => x.Path.ToLower().Contains("/sales-orders")),
                 "stok" or "stock" => query.Where(x => x.Path.ToLower().Contains("/stock-movements")),
@@ -255,6 +256,7 @@ public sealed class ActivityLogsController(
                 "aktivite" or "activity" => query.Where(x => x.Path.ToLower().Contains("/activity-logs")),
                 "oturum" or "auth" => query.Where(x => x.Path.ToLower().Contains("/auth")),
                 "sistem" or "system" => query.Where(x =>
+                    !(x.HttpMethod == "POST" && x.Path.Contains("/import")) &&
                     !x.Path.ToLower().Contains("/purchase-orders") &&
                     !x.Path.ToLower().Contains("/sales-orders") &&
                     !x.Path.ToLower().Contains("/stock-movements") &&
@@ -287,6 +289,7 @@ public sealed class ActivityLogsController(
         x.Description,
         x.HttpMethod,
         x.Path,
+        x.HttpMethod == "POST" && x.Path.Contains("/import") ? "Aktarım" :
         x.Path.ToLower().Contains("/purchase-orders") ? "Satın alma" :
         x.Path.ToLower().Contains("/sales-orders") ? "Satış" :
         x.Path.ToLower().Contains("/stock-movements") ? "Stok" :

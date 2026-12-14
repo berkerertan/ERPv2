@@ -111,6 +111,11 @@ public sealed class ProductImportsController(IMediator mediator, IProductReposit
                 }
                 catch (ConflictException ex) { Add("skipped", ex.Message); }
             }
+            var action = apply ? "Ürün kartı aktarımı" : "Ürün kartı önizlemesi";
+            var accepted = results.Count(x => x.Status is "created" or "ready");
+            var acceptedLabel = apply ? "oluşturuldu" : "hazır";
+            HttpContext.Features.Set(new ActivityLoggingMiddleware.OperationSummary(
+                $"{action} • {accepted} {acceptedLabel}, {results.Count(x => x.Status == "skipped")} atlandı, {results.Count(x => x.Status == "invalid")} hatalı."));
             return Ok(results);
         }
     }

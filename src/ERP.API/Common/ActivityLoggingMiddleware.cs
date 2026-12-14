@@ -9,6 +9,8 @@ namespace ERP.API.Common;
 
 public sealed class ActivityLoggingMiddleware(RequestDelegate next, ILogger<ActivityLoggingMiddleware> logger)
 {
+    public sealed record OperationSummary(string Description);
+
     public async Task InvokeAsync(HttpContext context, ErpDbContext dbContext, ICurrentTenantService currentTenantService)
     {
         var path = context.Request.Path.Value ?? string.Empty;
@@ -43,6 +45,7 @@ public sealed class ActivityLoggingMiddleware(RequestDelegate next, ILogger<Acti
                 UserId = userId,
                 UserName = context.User.Identity?.Name,
                 HttpMethod = context.Request.Method,
+                Description = context.Features.Get<OperationSummary>()?.Description,
                 Path = path,
                 StatusCode = context.Response.StatusCode,
                 DurationMs = (int)sw.ElapsedMilliseconds,

@@ -36,6 +36,11 @@ public sealed class BuyersBulkExcelImportTests
             Assert.Equal(status, result.RootElement[0].GetProperty("status").GetString());
             Assert.Equal("invalid", result.RootElement[1].GetProperty("status").GetString());
         }
+        using var history = JsonDocument.Parse(await client.GetStringAsync("/api/activity-logs/me?module=import"));
+        var descriptions = history.RootElement.EnumerateArray().Select(log => log.GetProperty("description").GetString()).ToList();
+        Assert.Contains("Ürün kartı önizlemesi • 1 hazır, 0 atlandı, 1 hatalı.", descriptions);
+        Assert.Contains("Ürün kartı aktarımı • 1 oluşturuldu, 0 atlandı, 1 hatalı.", descriptions);
+        Assert.Contains("Ürün kartı aktarımı • 0 oluşturuldu, 1 atlandı, 1 hatalı.", descriptions);
     }
 
     [Fact]
