@@ -35,7 +35,30 @@ public sealed class BulkProductUpdateTests
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Ship(Guid.NewGuid(), 6)).StatusCode);
         using var partial = JsonDocument.Parse(await client.GetStringAsync(path + "/shipments"));
         Assert.Equal(5, partial.RootElement[0].GetProperty("remaining").GetDecimal());
-        Assert.Equal(System.Net.HttpStatusCode.Created, (await Ship(Guid.NewGuid(), 5)).StatusCode);
+        var second = Guid.NewGuid();
+        Assert.Equal(System.Net.HttpStatusCode.Created, (await Ship(second, 5)).StatusCode);
+        var invoicePath = "/api/invoices/from-sales-order/" + await DeserializeGuidAsync(order);
+        async Task<decimal> InvoiceShipment(Guid waybill)
+        {
+            using var response = await client.PostAsJsonAsync(invoicePath + "?waybillId=" + waybill, new { invoiceType = 2 });
+            Assert.Equal(System.Net.HttpStatusCode.Created, response.StatusCode);
+            using var invoice = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(waybill, invoice.RootElement.GetProperty("waybillId").GetGuid());
+            return invoice.RootElement.GetProperty("grandTotal").GetDecimal();
+        }
+        Assert.Equal(15, await InvoiceShipment(key));
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(invoicePath + "?waybillId=" + key, new { })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(invoicePath, new { })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync("/api/waybills/" + key + "/cancel", null)).StatusCode);
+        Assert.Equal(25, await InvoiceShipment(second));
+        using var docs = JsonDocument.Parse(await client.GetStringAsync(path + "/shipments/documents"));
+        Assert.Equal(2, docs.RootElement.GetArrayLength());
+        Assert.All(docs.RootElement.EnumerateArray(), doc => Assert.NotEqual(Guid.Empty, doc.GetProperty("invoiceId").GetGuid()));
+        var firstInvoice = docs.RootElement.EnumerateArray().Single(doc => doc.GetProperty("id").GetGuid() == key).GetProperty("invoiceId").GetGuid();
+        (await client.PostAsJsonAsync($"/api/invoices/{firstInvoice}/cancel", new { reason = "Taslak düzeltmesi" })).EnsureSuccessStatusCode();
+        Assert.Equal(15, await InvoiceShipment(key));
+        using var account = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyerId));
+        Assert.Equal(40, account.RootElement.GetProperty("currentBalance").GetDecimal());
         using var full = JsonDocument.Parse(await client.GetStringAsync(path + "/shipments"));
         Assert.Equal(0, full.RootElement[0].GetProperty("remaining").GetDecimal());
         using var stock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));

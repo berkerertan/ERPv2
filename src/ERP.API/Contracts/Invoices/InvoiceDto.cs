@@ -25,4 +25,5 @@ public sealed record InvoiceDto(
     string? Notes,
     DateTime CreatedAt,
     Guid? SalesOrderId,
-    Guid? PurchaseOrderId);
+    Guid? PurchaseOrderId,
+    Guid? WaybillId = null);

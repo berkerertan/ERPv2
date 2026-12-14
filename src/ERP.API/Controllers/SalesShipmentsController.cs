@@ -16,6 +16,21 @@ public sealed class SalesShipmentsController(ErpDbContext db) : ControllerBase
     public sealed record ShipmentLine(Guid OrderLineId, decimal Quantity);
     public sealed record Dispatch(Guid RequestId, List<ShipmentLine> Lines);
 
+    [HttpGet("documents")]
+    public async Task<IActionResult> Documents(Guid orderId, CancellationToken token)
+    {
+        var lineIds = db.SalesOrderItems.Where(l => l.SalesOrderId == orderId).Select(l => (Guid?)l.Id);
+        var invoices = db.Invoices.Where(i => i.SalesOrderId == orderId && i.Status != InvoiceStatus.Cancelled);
+        var documents = await db.Waybills.Where(w => w.Items.Any(i => lineIds.Contains(i.SalesOrderItemId)) &&
+                (w.Status == WaybillStatus.Shipped || w.Status == WaybillStatus.Delivered))
+            .OrderBy(w => w.ShipDateUtc).Select(w => new
+            {
+                w.Id, w.WaybillNo, w.ShipDateUtc,
+                invoiceId = invoices.Where(i => i.WaybillId == w.Id || i.WaybillId == null).Select(i => (Guid?)i.Id).FirstOrDefault()
+            }).ToListAsync(token);
+        return Ok(documents);
+    }
+
     [HttpGet]
     public async Task<IActionResult> Get(Guid orderId, CancellationToken token)
     {

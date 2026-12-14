@@ -760,7 +760,9 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<Invoice>(builder =>
         {
             builder.ToTable("Invoices");
-            builder.HasIndex(x => new { x.TenantAccountId, x.SalesOrderId }).IsUnique().HasFilter("[SalesOrderId] IS NOT NULL AND [IsDeleted] = 0");
+            builder.HasIndex(x => new { x.TenantAccountId, x.SalesOrderId }).IsUnique().HasFilter("[SalesOrderId] IS NOT NULL AND [WaybillId] IS NULL AND [IsDeleted] = 0 AND [Status] <> 5");
+            builder.HasIndex(x => new { x.TenantAccountId, x.WaybillId }).IsUnique().HasFilter("[WaybillId] IS NOT NULL AND [IsDeleted] = 0 AND [Status] <> 5");
+            builder.HasOne<Waybill>().WithMany().HasForeignKey(x => x.WaybillId).OnDelete(DeleteBehavior.Restrict);
             builder.HasIndex(x => new { x.TenantAccountId, x.PurchaseOrderId }).IsUnique().HasFilter("[PurchaseOrderId] IS NOT NULL AND [IsDeleted] = 0");
             builder.Property(x => x.InvoiceNumber).HasMaxLength(40);
             builder.Property(x => x.CariAccountName).HasMaxLength(150).IsRequired();

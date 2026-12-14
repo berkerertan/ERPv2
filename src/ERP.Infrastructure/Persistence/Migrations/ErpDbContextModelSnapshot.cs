@@ -1238,6 +1238,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<Guid?>("WaybillId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CariAccountId");
@@ -1248,13 +1251,19 @@ namespace ERP.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantAccountId");
 
+                    b.HasIndex("WaybillId");
+
                     b.HasIndex("TenantAccountId", "PurchaseOrderId")
                         .IsUnique()
                         .HasFilter("[PurchaseOrderId] IS NOT NULL AND [IsDeleted] = 0");
 
                     b.HasIndex("TenantAccountId", "SalesOrderId")
                         .IsUnique()
-                        .HasFilter("[SalesOrderId] IS NOT NULL AND [IsDeleted] = 0");
+                        .HasFilter("[SalesOrderId] IS NOT NULL AND [WaybillId] IS NULL AND [IsDeleted] = 0 AND [Status] <> 5");
+
+                    b.HasIndex("TenantAccountId", "WaybillId")
+                        .IsUnique()
+                        .HasFilter("[WaybillId] IS NOT NULL AND [IsDeleted] = 0 AND [Status] <> 5");
 
                     b.ToTable("Invoices", (string)null);
                 });
@@ -3776,6 +3785,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasForeignKey("TenantAccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("ERP.Domain.Entities.Waybill", null)
+                        .WithMany()
+                        .HasForeignKey("WaybillId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("ERP.Domain.Entities.InvoiceItem", b =>

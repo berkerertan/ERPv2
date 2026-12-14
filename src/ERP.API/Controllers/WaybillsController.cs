@@ -135,13 +135,16 @@ public sealed class WaybillsController(ErpDbContext dbContext) : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Cancel(Guid id, CancellationToken cancellationToken)
     {
+        await using var tx = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var row = await dbContext.Waybills.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (row is null) return NotFound();
         if (row.Status == WaybillStatus.Delivered) return BadRequest("Delivered waybills cannot be cancelled.");
+        if (await HasInvoice(id, cancellationToken)) return Conflict("Önce bağlı faturayı iptal edin.");
 
         row.Status = WaybillStatus.Cancelled;
         row.UpdatedAtUtc = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -149,15 +152,21 @@ public sealed class WaybillsController(ErpDbContext dbContext) : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteWaybill(Guid id, CancellationToken cancellationToken)
     {
+        await using var tx = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var row = await dbContext.Waybills.Include(x => x.Items).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (row is null) return NotFound();
         if (row.Status == WaybillStatus.Delivered) return Conflict("Delivered waybills cannot be deleted.");
+        if (await HasInvoice(id, cancellationToken)) return Conflict("Önce bağlı faturayı iptal edin.");
 
         foreach (var item in row.Items) item.MarkAsDeleted();
         row.MarkAsDeleted();
         await dbContext.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
         return NoContent();
     }
+
+    private Task<bool> HasInvoice(Guid id, CancellationToken token) =>
+        dbContext.Invoices.AnyAsync(i => i.WaybillId == id && i.Status != InvoiceStatus.Cancelled, token);
 
     private async Task<WaybillDto> MapToDto(Waybill x, CancellationToken cancellationToken)
     {

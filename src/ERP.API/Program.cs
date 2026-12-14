@@ -294,6 +294,24 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 await dbContext.Database.ExecuteSqlRawAsync(
                     "CREATE INDEX IF NOT EXISTS IX_WaybillItems_SalesOrderItemId ON WaybillItems(SalesOrderItemId)");
             }
+            var missingInvoiceLink = await dbContext.Database.SqlQueryRaw<int>(
+                """
+                SELECT COUNT(*) AS Value FROM sqlite_master
+                WHERE type = 'table' AND name = 'Invoices'
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('Invoices') WHERE name = 'WaybillId')
+                """).SingleAsync();
+            if (missingInvoiceLink > 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE Invoices ADD COLUMN WaybillId TEXT NULL REFERENCES Waybills(Id) ON DELETE RESTRICT;
+                    DROP INDEX IF EXISTS IX_Invoices_TenantAccountId_SalesOrderId;
+                    CREATE UNIQUE INDEX IX_Invoices_TenantAccountId_SalesOrderId ON Invoices (TenantAccountId, SalesOrderId)
+                        WHERE SalesOrderId IS NOT NULL AND WaybillId IS NULL AND IsDeleted = 0 AND Status <> 5;
+                    CREATE UNIQUE INDEX IX_Invoices_TenantAccountId_WaybillId ON Invoices (TenantAccountId, WaybillId)
+                        WHERE WaybillId IS NOT NULL AND IsDeleted = 0 AND Status <> 5;
+                    CREATE INDEX IX_Invoices_WaybillId ON Invoices (WaybillId);
+                    """);
+            }
             await transaction.CommitAsync();
             return;
         }
