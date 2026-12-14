@@ -26,17 +26,21 @@ public sealed class BulkProductUpdateTests
         using var first = await Apply(warehouseId);
         first.EnsureSuccessStatusCode();
         using var added = await client.PostAsJsonAsync("/api/products/bulk-stock-update",
-            new { warehouseId, items = new[] { new { productId, quantityDelta = 2, unitPrice = 5 } } });
+            new { warehouseId, movementDateUtc = DateTime.UtcNow.AddDays(-1), items = new[] { new { productId, quantityDelta = 2, unitPrice = 5 } } });
         added.EnsureSuccessStatusCode();
         using var retry = await Apply(warehouseId);
         retry.EnsureSuccessStatusCode();
-        Assert.Equal(await first.Content.ReadFromJsonAsync<ApplyInventoryCountResponse>(),
-            await retry.Content.ReadFromJsonAsync<ApplyInventoryCountResponse>());
+        var count = await first.Content.ReadFromJsonAsync<ApplyInventoryCountResponse>();
+        Assert.Equal(count, await retry.Content.ReadFromJsonAsync<ApplyInventoryCountResponse>());
         using var wrongWarehouse = await Apply(Guid.NewGuid());
         Assert.Equal(System.Net.HttpStatusCode.Conflict, wrongWarehouse.StatusCode);
         using var stock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
         Assert.Equal(6, stock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == productId)
             .GetProperty("balance").GetDecimal());
+        using var history = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/inventory-count-sessions/{count!.SessionId}"));
+        var item = history.RootElement.GetProperty("items")[0];
+        Assert.Equal(4, item.GetProperty("differenceQuantity").GetDecimal());
+        Assert.Equal(2, item.GetProperty("latePostedQuantity").GetDecimal());
     }
 
     [Fact]

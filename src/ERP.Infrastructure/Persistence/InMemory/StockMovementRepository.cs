@@ -27,6 +27,19 @@ public sealed class StockMovementRepository : InMemoryRepository<StockMovement>,
         }
     }
 
+    public Task<Dictionary<Guid, decimal>> GetLatePostedQuantitiesAsync(Guid warehouseId, Guid[] productIds,
+        Guid sessionId, DateTime completedAtUtc, CancellationToken cancellationToken)
+    {
+        lock (_store.SyncRoot)
+        {
+            return Task.FromResult(Entities
+                .Where(m => !m.IsDeleted && m.WarehouseId == warehouseId && productIds.Contains(m.ProductId) &&
+                    m.InventoryCountSessionId != sessionId && m.MovementDateUtc <= completedAtUtc && m.CreatedAtUtc > completedAtUtc)
+                .GroupBy(m => m.ProductId)
+                .ToDictionary(group => group.Key, group => group.Sum(m => m.Type == StockMovementType.In ? m.Quantity : -m.Quantity)));
+        }
+    }
+
     public Task AddRangeAsync(IEnumerable<StockMovement> entities, CancellationToken cancellationToken = default)
     {
         lock (_store.SyncRoot)

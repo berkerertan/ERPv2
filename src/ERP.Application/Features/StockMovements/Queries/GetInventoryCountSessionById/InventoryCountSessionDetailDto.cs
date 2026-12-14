@@ -34,4 +34,5 @@ public sealed record InventoryCountSessionItemDto(
     decimal SystemQuantity,
     decimal CountedQuantity,
     decimal DifferenceQuantity,
-    DateTime CountedAtUtc);
+    DateTime CountedAtUtc,
+    decimal LatePostedQuantity);

@@ -77,6 +77,23 @@ public sealed class ApplyInventoryCountCommandHandler(
                 cancellationToken);
 
             var difference = item.CountedQuantity - systemQuantity;
+            sessionItems.Add(new InventoryCountSessionItem
+            {
+                InventoryCountSessionId = session.Id,
+                ProductId = product.Id,
+                ProductCode = product.Code,
+                ProductName = product.Name,
+                Barcode = product.BarcodeEan13,
+                Unit = product.Unit,
+                LocationCode = NormalizeText(request.LocationCode, 100) ?? session.LocationCode,
+                CountedByUserId = request.StartedByUserId,
+                CountedByUserName = NormalizeText(request.StartedByUserName, 100),
+                SystemQuantity = systemQuantity,
+                CountedQuantity = item.CountedQuantity,
+                DifferenceQuantity = difference,
+                CountedAtUtc = DateTime.UtcNow
+            });
+
             if (difference == 0)
             {
                 continue;
@@ -103,23 +120,6 @@ public sealed class ApplyInventoryCountCommandHandler(
                 ReferenceNo = NormalizeText(referenceNo, 50),
                 ReasonNote = BuildReasonNote(notes, systemQuantity, item.CountedQuantity),
                 MovementDateUtc = DateTime.UtcNow
-            });
-
-            sessionItems.Add(new InventoryCountSessionItem
-            {
-                InventoryCountSessionId = session.Id,
-                ProductId = product.Id,
-                ProductCode = product.Code,
-                ProductName = product.Name,
-                Barcode = product.BarcodeEan13,
-                Unit = product.Unit,
-                LocationCode = NormalizeText(request.LocationCode, 100) ?? session.LocationCode,
-                CountedByUserId = request.StartedByUserId,
-                CountedByUserName = NormalizeText(request.StartedByUserName, 100),
-                SystemQuantity = systemQuantity,
-                CountedQuantity = item.CountedQuantity,
-                DifferenceQuantity = difference,
-                CountedAtUtc = DateTime.UtcNow
             });
         }
 

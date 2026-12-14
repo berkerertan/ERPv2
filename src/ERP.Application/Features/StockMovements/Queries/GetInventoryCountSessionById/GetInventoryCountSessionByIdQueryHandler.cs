@@ -6,7 +6,8 @@ namespace ERP.Application.Features.StockMovements.Queries.GetInventoryCountSessi
 
 public sealed class GetInventoryCountSessionByIdQueryHandler(
     IInventoryCountSessionRepository inventoryCountSessionRepository,
-    IWarehouseRepository warehouseRepository)
+    IWarehouseRepository warehouseRepository,
+    IStockMovementRepository stockMovementRepository)
     : IRequestHandler<GetInventoryCountSessionByIdQuery, InventoryCountSessionDetailDto>
 {
     public async Task<InventoryCountSessionDetailDto> Handle(GetInventoryCountSessionByIdQuery request, CancellationToken cancellationToken)
@@ -18,6 +19,10 @@ public sealed class GetInventoryCountSessionByIdQueryHandler(
         }
 
         var warehouseName = (await warehouseRepository.GetByIdAsync(session.WarehouseId, cancellationToken))?.Name ?? string.Empty;
+        var latePostedQuantities = session.CompletedAtUtc.HasValue && session.Items.Count > 0
+            ? await stockMovementRepository.GetLatePostedQuantitiesAsync(session.WarehouseId,
+                session.Items.Select(i => i.ProductId).Distinct().ToArray(), session.Id, session.CompletedAtUtc.Value, cancellationToken)
+            : new Dictionary<Guid, decimal>();
 
         return new InventoryCountSessionDetailDto(
             session.Id,
@@ -51,7 +56,8 @@ public sealed class GetInventoryCountSessionByIdQueryHandler(
                     x.SystemQuantity,
                     x.CountedQuantity,
                     x.DifferenceQuantity,
-                    x.CountedAtUtc))
+                    x.CountedAtUtc,
+                    latePostedQuantities.GetValueOrDefault(x.ProductId)))
                 .ToList());
     }
 }

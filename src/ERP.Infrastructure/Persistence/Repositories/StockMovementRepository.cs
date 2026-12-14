@@ -21,6 +21,21 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
             .SumAsync(x => x.Type == StockMovementType.In ? x.Quantity : -x.Quantity, cancellationToken);
     }
 
+    public async Task<Dictionary<Guid, decimal>> GetLatePostedQuantitiesAsync(Guid warehouseId, Guid[] productIds,
+        Guid sessionId, DateTime completedAtUtc, CancellationToken cancellationToken)
+    {
+        return await _dbContext.StockMovements.AsNoTracking()
+            .Where(m => m.WarehouseId == warehouseId && productIds.Contains(m.ProductId) &&
+                m.InventoryCountSessionId != sessionId && m.MovementDateUtc <= completedAtUtc && m.CreatedAtUtc > completedAtUtc)
+            .GroupBy(m => m.ProductId)
+            .Select(group => new
+            {
+                ProductId = group.Key,
+                Quantity = group.Sum(m => m.Type == StockMovementType.In ? m.Quantity : -m.Quantity)
+            })
+            .ToDictionaryAsync(x => x.ProductId, x => x.Quantity, cancellationToken);
+    }
+
     public async Task AddRangeAsync(IEnumerable<StockMovement> entities, CancellationToken cancellationToken = default)
     {
         var materialized = entities.ToList();
