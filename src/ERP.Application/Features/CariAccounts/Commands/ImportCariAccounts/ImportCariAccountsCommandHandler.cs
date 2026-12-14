@@ -49,12 +49,6 @@ public sealed class ImportCariAccountsCommandHandler(
             defaultTypeText = nameof(CariType.BuyerBch);
         }
 
-        var codePrefix = request.ColumnMapping?.CodePrefix;
-        if (string.IsNullOrWhiteSpace(codePrefix))
-        {
-            codePrefix = "BCH";
-        }
-
         foreach (var row in rows)
         {
             var name = row.Name.Trim();
@@ -70,7 +64,8 @@ public sealed class ImportCariAccountsCommandHandler(
 
             if (string.IsNullOrWhiteSpace(code))
             {
-                code = GenerateCode(codePrefix, row.RowNumber);
+                errors.Add($"Satır {row.RowNumber}: Cari kodu gerekli.");
+                continue;
             }
 
             if (code.Length > 25)
@@ -189,24 +184,6 @@ public sealed class ImportCariAccountsCommandHandler(
             errors);
     }
 
-    private static string GenerateCode(string prefix, int rowNumber)
-    {
-        var normalizedPrefix = new string(prefix.Where(char.IsLetterOrDigit).ToArray());
-
-        if (string.IsNullOrWhiteSpace(normalizedPrefix))
-        {
-            normalizedPrefix = "BCH";
-        }
-
-        var code = $"{normalizedPrefix}-{rowNumber:00000}";
-        if (code.Length > 25)
-        {
-            code = code[..25];
-        }
-
-        return code;
-    }
-
     private static bool TryParseCariType(string typeText, out CariType type)
     {
         type = default;
@@ -242,7 +219,7 @@ public sealed class ImportCariAccountsCommandHandler(
             return true;
         }
 
-        if (normalized.Contains("BCH") || normalized.Contains("ALICI") || normalized.Contains("BUYER") || normalized.Contains("BORCLU"))
+        if (normalized == "MUSTERI" || normalized.Contains("BCH") || normalized.Contains("ALICI") || normalized.Contains("BUYER") || normalized.Contains("BORCLU"))
         {
             type = CariType.BuyerBch;
             return true;
@@ -254,7 +231,7 @@ public sealed class ImportCariAccountsCommandHandler(
             return true;
         }
 
-        if (Enum.TryParse<CariType>(typeText, ignoreCase: true, out var enumType))
+        if (Enum.TryParse<CariType>(typeText, ignoreCase: true, out var enumType) && Enum.IsDefined(enumType))
         {
             type = enumType;
             return true;
@@ -271,7 +248,7 @@ public sealed class ImportCariAccountsCommandHandler(
             return true;
         }
 
-        return decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out result)
+        return decimal.TryParse(value, NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out result)
             || decimal.TryParse(value, NumberStyles.Number, CultureInfo.GetCultureInfo("tr-TR"), out result);
     }
 

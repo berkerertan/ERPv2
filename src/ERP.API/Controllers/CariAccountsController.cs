@@ -1,4 +1,5 @@
 using ERP.API.Common;
+using ERP.Application.Features.CariAccounts.Commands.ImportCariAccounts;
 using ERP.API.Contracts.CariAccounts;
 using ERP.Application.Common.Models;
 using ERP.Application.Features.CariAccounts.Commands.CreateCariAccount;
@@ -378,6 +379,25 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
     {
         await mediator.Send(new DeleteCariDebtItemCommand(cariAccountId, debtItemId), cancellationToken);
         return NoContent();
+    }
+
+    [HttpPost("import-cards")]
+    [RequireSubscriptionFeature(SubscriptionFeatures.ExcelImport)]
+    [Consumes("multipart/form-data")]
+    public async Task<ActionResult<CariAccountImportResult>> ImportCards(
+        [FromForm] ImportCariAccountsRequest request, CancellationToken cancellationToken)
+    {
+        if (request.File is null || request.File.Length is 0 or > 10485760 ||
+            !string.Equals(Path.GetExtension(request.File.FileName), ".xlsx", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest("En fazla 10 MB boyutunda bir .xlsx dosyası seçin.");
+        }
+
+        var mapping = new CariImportColumnMapping(request.CodeColumn, request.NameColumn, request.PhoneColumn,
+            request.TypeColumn, request.RiskLimitColumn, request.MaturityDaysColumn, request.DefaultType, request.CodePrefix);
+        using var stream = new MemoryStream();
+        await request.File.CopyToAsync(stream, cancellationToken);
+        return Ok(await mediator.Send(new ImportCariAccountsCommand(stream.ToArray(), request.UpsertExisting, mapping), cancellationToken));
     }
 
     [HttpPost("buyers/import-excel")]

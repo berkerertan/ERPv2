@@ -93,12 +93,12 @@ public sealed class ClosedXmlCariAccountExcelReader : ICariAccountExcelReader
         var code = ResolveColumn(
             normalized,
             mapping?.CodeColumn,
-            "KOD", "CODE", "CARIKOD", "ACCOUNTCODE", "HESAPKOD");
+            "KOD", "CODE", "CARIKOD", "CARIKODU", "CARIHESAPKODU", "ACCOUNTCODE", "HESAPKOD");
 
         var name = ResolveColumn(
             normalized,
             mapping?.NameColumn,
-            "MALZEMEACIKLAMA",
+            "CARIUNVANI", "CARIHESAPUNVANI", "FIRMAADI",
             "AD", "ADI", "NAME", "UNVAN", "TICARIUNVAN", "ADSOYAD", "CARIADI", "ACCOUNTNAME");
 
         var phone = ResolveColumn(
@@ -114,7 +114,7 @@ public sealed class ClosedXmlCariAccountExcelReader : ICariAccountExcelReader
         var riskLimit = ResolveColumn(
             normalized,
             mapping?.RiskLimitColumn,
-            "TOPLAMTUTAR",
+            "CARIRISKLIMITI",
             "RISKLIMIT", "RISK", "LIMIT", "RISKLIMITI");
 
         var maturityDays = ResolveColumn(
@@ -164,6 +164,7 @@ public sealed class ClosedXmlCariAccountExcelReader : ICariAccountExcelReader
     {
         return value
             .Trim()
+            .Replace('ı', 'i')
             .ToUpperInvariant()
             .Replace("\u0130", "I")
             .Replace("\u00C7", "C")

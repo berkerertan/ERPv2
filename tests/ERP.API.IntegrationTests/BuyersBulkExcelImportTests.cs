@@ -10,6 +10,39 @@ namespace ERP.API.IntegrationTests;
 public sealed class BuyersBulkExcelImportTests
 {
     [Fact]
+    public async Task ImportCards_ReportsInvalidRowsAndSkipsExistingCodesOnRetry()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        using var workbook = new XLWorkbook();
+        var sheet = workbook.Worksheets.Add("Cariler");
+        sheet.Cell("A1").Value = "Cari Kodu";
+        sheet.Cell("B1").Value = "Cari Unvanı";
+        sheet.Cell("C1").Value = "Risk Limiti";
+        var code = Guid.NewGuid().ToString("N")[..12];
+        sheet.Cell("A2").Value = code;
+        sheet.Cell("B2").Value = "Test firma";
+        sheet.Cell("C2").Value = "12,50";
+        sheet.Cell("B3").Value = "Kodsuz";
+        using var stream = new MemoryStream();
+        workbook.SaveAs(stream);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(stream.ToArray()), "File", "cariler.xlsx");
+            using var response = await client.PostAsync("/api/cari-accounts/import-cards", form);
+            response.EnsureSuccessStatusCode();
+            using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(1 - attempt, result.RootElement.GetProperty("createdCount").GetInt32());
+            Assert.Equal(attempt, result.RootElement.GetProperty("skippedCount").GetInt32());
+            Assert.Equal(1, result.RootElement.GetProperty("failedCount").GetInt32());
+        }
+        using var records = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts?q=" + code));
+        Assert.Equal(12.50m, records.RootElement[0].GetProperty("riskLimit").GetDecimal());
+    }
+
+    [Fact]
     public async Task Buyers_Bulk_Excel_Import_Should_Create_Accounts_From_File_Names()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

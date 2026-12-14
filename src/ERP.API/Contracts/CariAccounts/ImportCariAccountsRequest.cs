@@ -5,7 +5,7 @@ namespace ERP.API.Contracts.CariAccounts;
 public sealed class ImportCariAccountsRequest
 {
     public IFormFile File { get; set; } = default!;
-    public bool UpsertExisting { get; set; } = true;
+    public bool UpsertExisting { get; set; }
 
     // Optional dynamic column mapping
     public string? CodeColumn { get; set; }
