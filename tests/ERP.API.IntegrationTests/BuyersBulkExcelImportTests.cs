@@ -10,6 +10,35 @@ namespace ERP.API.IntegrationTests;
 public sealed class BuyersBulkExcelImportTests
 {
     [Fact]
+    public async Task ProductImport_PreviewsWithoutWritingAndSkipsOnRetry()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        using var template = new MemoryStream(await client.GetByteArrayAsync("/api/products/import/template"));
+        using var workbook = new XLWorkbook(template);
+        var sheet = workbook.Worksheet(1);
+        var code = Guid.NewGuid().ToString("N")[..12];
+        sheet.Cell("A2").Value = code;
+        sheet.Cell("B2").Value = "Deneme";
+        sheet.Cell("C2").Value = "Adet";
+        sheet.Cell("F2").Value = 12.50;
+        sheet.Cell("A3").Value = code + "X";
+        using var data = new MemoryStream();
+        workbook.SaveAs(data);
+        foreach (var (apply, status) in new[] { (false, "ready"), (true, "created"), (true, "skipped") })
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(data.ToArray()), "file", "urunler.xlsx");
+            using var response = await client.PostAsync("/api/products/import?apply=" + apply, form);
+            response.EnsureSuccessStatusCode();
+            using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(status, result.RootElement[0].GetProperty("status").GetString());
+            Assert.Equal("invalid", result.RootElement[1].GetProperty("status").GetString());
+        }
+    }
+
+    [Fact]
     public async Task ImportCards_ReportsInvalidRowsAndSkipsExistingCodesOnRetry()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
