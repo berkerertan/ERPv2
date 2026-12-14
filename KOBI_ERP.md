@@ -1,0 +1,22 @@
+## KOBİ ürün hedefi · 14 Aralık 2026
+
+Bir toptancı veya perakendeci eski cari kartlarını taşıyabilmeli, teklifi siparişe çevirebilmeli, mal kabulünden satış ve iadeye kadar stok hareketlerini izleyebilmeli ve satışın tahsilatını banka ekstresiyle kapatabilmeli. Üretim yapan işletmeler için ikinci kapsam, aynı stok ve maliyet kayıtlarını reçete ve iş emrinde kullanmaktır.
+
+| İş akışı | Depoda görülen kapsam | Tamamlama ölçütü |
+| --- | --- | --- |
+| Veri taşıma | Borç kalemi aktarımı ve bu sürümde cari kart listesi | Aynı kodla tekrar yükleme mevcut kartı korur. Ürünler için önizleme, hata dosyası ve işlem geçmişi eklenmeli. |
+| Satış ve satın alma | Teklif, tedarikçi teklif toplama, sipariş onayı, irsaliye, fatura, iade ve POS | Kısmi teslim, kısmi fatura ve iadeyi aynı sipariş üzerinde miktar ve bakiye ile doğrulamak |
+| Depo | Barkod, çoklu depo, sayım oturumu, fire ve satın alma önerileri | Bağlantı kesilen sayımı tekrar göndermek, hareketi bir kez işlemek ve geçmiş tarihli hareketlerin farkını göstermek |
+| Finans | Cari risk, tahsilat planı, çek/senet, kasa, banka, hesap planı ve yevmiye | Banka ekstresi satırını tahsilatla eşleştirmek, açık farkları göstermek ve mutabakatı geri alabilmek |
+| e-Belge | Ticari fatura ve irsaliye modelleri mevcut | Entegratör test ortamında gönderim, durum sorgusu, ret ve tekrar denemeyi belge bazında doğrulamak |
+| Üretim ve maliyet | Ayrı bir üretim modülü yüzeysel taramada görülmedi | Reçeteli iş emrinde sarf, fire ve mamul girişini maliyetle uzlaştırmak |
+| Personel ve sabit kıymet | Ayrı modüller yüzeysel taramada görülmedi | Personel ve demirbaş kartlarını kurmak, dönem hesaplarını muhasebe fişiyle uzlaştırmak |
+
+İlk öncelik veri taşıma ve günlük ticaret akışlarının doğrulanmasıdır. İkinci öncelik depo sürekliliği, banka mutabakatı ve e-belgedir. Üretim, personel ve sabit kıymetler sektör bazında ele alınmalıdır. Yukarıdaki kabul ölçütleri açık işleri de içerir.
+
+### Araştırmanın dayanakları
+
+- DİA, cari yaşlandırma, risk ve döviz takibini birlikte sunuyor. Resmî muhasebe, personel ve demirbaş ayrı ürün kapsamları. [Çözümler](https://www.dia.com.tr/cozumler/) · [DİA Akademi](https://www.diaakademi.com/faq/moduller/)
+- Logo GO Wings sipariş açığını satın alma ile ilişkilendiriyor. Logo İşbaşı Excel ile stok taşımayı destekliyor. [GO Wings broşürü](https://cdn.logo.com.tr/files/logocomtr/Uploads/Documents/logo-go-wings-tanitim-brosuru-tr.pdf) · [İşbaşı stok takibi](https://isbasi.com/stok-takibi)
+- Bir toptan/perakende kullanıcısı çoklu depoya, geçmiş tarihli hareketlerin sayımla ilişkisine ve benzer isimle açılan stok kartlarına dikkat çekiyor. Bu tekil deneyim sayım regresyon senaryosu için dayanak sağlıyor. [DonanımHaber karşılaştırması](https://forum.donanimhaber.com/parasut-bizimhesap-karsilastirmasi--141932454)
+- Şikayetvar'daki bildirimlerde müşteri ve tedarikçi listesi aktarımı, cari ekstre ve yoğun dönemde belge işlemlerinin aksaması anlatılıyor. Bunlar sıklığı ölçülmemiş kullanıcı beyanları. [Aktarım bildirimleri](https://www.sikayetvar.com/logo-isbasi) · [Belge işlemleri bildirimi](https://www.sikayetvar.com/logo-isbasi/logo-isbasi-modullerindeki-kesintisiz-sorunlar-ve-destek-eksikligi-is-akisini-aksatiyor)
