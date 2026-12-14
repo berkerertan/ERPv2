@@ -940,6 +940,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<WaybillItem>(builder =>
         {
             builder.ToTable("WaybillItems");
+            builder.HasOne<SalesOrderItem>().WithMany().HasForeignKey(x => x.SalesOrderItemId).OnDelete(DeleteBehavior.Restrict);
             builder.Property(x => x.Quantity).HasPrecision(18, 4);
             builder.Property(x => x.UnitPrice).HasPrecision(18, 2);
             builder.HasOne<Product>()

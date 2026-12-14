@@ -280,6 +280,21 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
         if (providerName.Contains("Sqlite", StringComparison.OrdinalIgnoreCase))
         {
             await dbContext.Database.EnsureCreatedAsync();
+            await using var transaction = await dbContext.Database.BeginTransactionAsync();
+            var missingShipmentLink = await dbContext.Database.SqlQueryRaw<int>(
+                """
+                SELECT COUNT(*) AS Value FROM sqlite_master
+                WHERE type = 'table' AND name = 'WaybillItems'
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('WaybillItems') WHERE name = 'SalesOrderItemId')
+                """).SingleAsync();
+            if (missingShipmentLink > 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync(
+                    "ALTER TABLE WaybillItems ADD COLUMN SalesOrderItemId TEXT NULL REFERENCES SalesOrderItems(Id) ON DELETE RESTRICT");
+                await dbContext.Database.ExecuteSqlRawAsync(
+                    "CREATE INDEX IF NOT EXISTS IX_WaybillItems_SalesOrderItemId ON WaybillItems(SalesOrderItemId)");
+            }
+            await transaction.CommitAsync();
             return;
         }
 

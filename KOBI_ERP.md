@@ -5,7 +5,7 @@ Bir toptancı veya perakendeci eski cari kartlarını taşıyabilmeli, teklifi s
 | İş akışı | Depoda görülen kapsam | Tamamlama ölçütü |
 | --- | --- | --- |
 | Veri taşıma | Borç kalemi, cari kart ve ürün kartı aktarımı. Ürünler için Excel şablonu, satır bazında önizleme ve indirilebilir hata dosyası | Cari ve ürün kartlarında aynı kodla tekrar yükleme entegrasyon testinden geçti. Aktarım geçmişim ekranı kullanıcı ve firma kapsamındaki işlem özetlerini gösterir. Ürün önizleme, kayıt ve tekrar yükleme özetleri API testinden geçti. |
-| Satış ve satın alma | Teklif, tedarikçi teklif toplama, sipariş onayı, irsaliye, fatura, iade ve POS | Kısmi teslim, kısmi fatura ve iadeyi aynı sipariş üzerinde miktar ve bakiye ile doğrulamak |
+| Satış ve satın alma | Teklif, tedarikçi teklif toplama, sipariş onayı, irsaliye, fatura, iade ve POS | Onaylı satış siparişinden iki kısmi sevkiyat, tekrar gönderme ve kalan stok API testinden geçti. Kısmi fatura ve iadenin aynı sipariş ile uzlaştırılması açık. |
 | Depo | Barkod, çoklu depo, sayım oturumu, fire ve satın alma önerileri | Bağlantı kesilen sayımı tekrar göndermek, hareketi bir kez işlemek ve geçmiş tarihli hareketlerin farkını göstermek |
 | Finans | Cari risk, tahsilat planı, çek/senet, kasa, banka, hesap planı ve yevmiye | Banka ekstresi satırını tahsilatla eşleştirmek, açık farkları göstermek ve mutabakatı geri alabilmek |
 | e-Belge | Ticari fatura ve irsaliye modelleri mevcut | Entegratör test ortamında gönderim, durum sorgusu, ret ve tekrar denemeyi belge bazında doğrulamak |

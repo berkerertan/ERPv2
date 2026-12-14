@@ -9,6 +9,48 @@ namespace ERP.API.IntegrationTests;
 public sealed class BulkProductUpdateTests
 {
     [Fact]
+    public async Task Dispatch_RetainsRemainingQuantityAndPostsStockOnlyOnApproval()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var warehouseId = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var productId = await CreateProductAsync(client, "SHIP-01", "Sevk ürünü");
+        var buyer = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "SEVK", name = "Sevk alıcısı", type = 1, riskLimit = 0, maturityDays = 0 });
+        buyer.EnsureSuccessStatusCode();
+        var buyerId = await DeserializeGuidAsync(buyer);
+        (await client.PostAsJsonAsync("/api/products/bulk-stock-update", new { warehouseId, items = new[] { new { productId, quantityDelta = 10, unitPrice = 5 } } })).EnsureSuccessStatusCode();
+        var order = await client.PostAsJsonAsync("/api/sales-orders", new { orderNo = "SEVK-01", warehouseId, customerCariAccountId = buyerId,
+            items = new[] { new { productId, quantity = 8, unitPrice = 5 } } });
+        order.EnsureSuccessStatusCode();
+        var path = "/api/sales-orders/" + await DeserializeGuidAsync(order);
+        (await client.PostAsync(path + "/approve", null)).EnsureSuccessStatusCode();
+        using var initial = JsonDocument.Parse(await client.GetStringAsync(path + "/shipments"));
+        var orderLineId = initial.RootElement[0].GetProperty("orderLineId").GetGuid();
+        Task<HttpResponseMessage> Ship(Guid requestId, decimal quantity) => client.PostAsJsonAsync(path + "/shipments",
+            new { requestId, lines = new[] { new { orderLineId, quantity } } });
+        var key = Guid.NewGuid();
+        Assert.Equal(System.Net.HttpStatusCode.Created, (await Ship(key, 3)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.OK, (await Ship(key, 3)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Ship(Guid.NewGuid(), 6)).StatusCode);
+        using var partial = JsonDocument.Parse(await client.GetStringAsync(path + "/shipments"));
+        Assert.Equal(5, partial.RootElement[0].GetProperty("remaining").GetDecimal());
+        Assert.Equal(System.Net.HttpStatusCode.Created, (await Ship(Guid.NewGuid(), 5)).StatusCode);
+        using var full = JsonDocument.Parse(await client.GetStringAsync(path + "/shipments"));
+        Assert.Equal(0, full.RootElement[0].GetProperty("remaining").GetDecimal());
+        using var stock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.Equal(2, stock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == productId).GetProperty("balance").GetDecimal());
+        var duplicateLines = await client.PostAsJsonAsync("/api/sales-orders", new
+        {
+            orderNo = "SEVK-02", warehouseId, customerCariAccountId = buyerId,
+            items = new[] { new { productId, quantity = 2, unitPrice = 5 }, new { productId, quantity = 2, unitPrice = 7 } }
+        });
+        duplicateLines.EnsureSuccessStatusCode();
+        var rejected = await client.PostAsync("/api/sales-orders/" + await DeserializeGuidAsync(duplicateLines) + "/approve", null);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, rejected.StatusCode);
+    }
+
+    [Fact]
     public async Task Bulk_Price_And_Stock_Update_Should_Work_For_Current_Tenant()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

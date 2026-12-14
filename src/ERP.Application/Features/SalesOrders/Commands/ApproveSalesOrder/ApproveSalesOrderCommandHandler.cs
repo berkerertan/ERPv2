@@ -31,18 +31,18 @@ public sealed class ApproveSalesOrderCommandHandler(
             ?? throw new NotFoundException("Buyer/BCH cari account not found.");
 
         var availableByProduct = new Dictionary<Guid, decimal>();
-        foreach (var item in order.Items)
+        foreach (var group in order.Items.GroupBy(x => x.ProductId))
         {
             var available = await stockMovementRepository.GetCurrentQuantityAsync(
                 order.WarehouseId,
-                item.ProductId,
+                group.Key,
                 cancellationToken);
 
-            availableByProduct[item.ProductId] = available;
+            availableByProduct[group.Key] = available;
 
-            if (available < item.Quantity)
+            if (available < group.Sum(x => x.Quantity))
             {
-                throw new ConflictException($"Insufficient stock for product {item.ProductId}.");
+                throw new ConflictException($"Insufficient stock for product {group.Key}.");
             }
         }
 

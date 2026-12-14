@@ -3498,6 +3498,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 4)
                         .HasColumnType("decimal(18,4)");
 
+                    b.Property<Guid?>("SalesOrderItemId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("TenantAccountId")
                         .HasColumnType("uniqueidentifier");
 
@@ -3514,6 +3517,8 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ProductId");
+
+                    b.HasIndex("SalesOrderItemId");
 
                     b.HasIndex("TenantAccountId");
 
@@ -4305,6 +4310,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ProductId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("ERP.Domain.Entities.SalesOrderItem", null)
+                        .WithMany()
+                        .HasForeignKey("SalesOrderItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("ERP.Domain.Entities.TenantAccount", null)
                         .WithMany()

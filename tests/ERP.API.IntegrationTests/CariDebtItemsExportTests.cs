@@ -18,7 +18,7 @@ public sealed class CariDebtItemsExportTests
         var token = await LoginAsync(client, "demo", "Test123!");
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        var buyerId = await GetAnyBuyerIdAsync(client);
+        var buyerId = await CreateBuyerAsync(client);
         var response = await client.GetAsync($"/api/cari-accounts/{buyerId}/debt-items/export-excel");
         response.EnsureSuccessStatusCode();
 
@@ -42,7 +42,7 @@ public sealed class CariDebtItemsExportTests
         var token = await LoginAsync(client, "demo", "Test123!");
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        var buyerId = await GetAnyBuyerIdAsync(client);
+        var buyerId = await CreateBuyerAsync(client);
         var response = await client.GetAsync($"/api/cari-accounts/{buyerId}/debt-items/export-pdf");
         response.EnsureSuccessStatusCode();
 
@@ -53,19 +53,14 @@ public sealed class CariDebtItemsExportTests
         Assert.Equal("%PDF-", System.Text.Encoding.ASCII.GetString(bytes, 0, 5));
     }
 
-    private static async Task<Guid> GetAnyBuyerIdAsync(HttpClient client)
+    private static async Task<Guid> CreateBuyerAsync(HttpClient client)
     {
-        var response = await client.GetAsync("/api/cari-accounts/buyers?page=1&pageSize=10");
-        response.EnsureSuccessStatusCode();
-
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var first = document.RootElement.EnumerateArray().FirstOrDefault();
-        if (first.ValueKind != JsonValueKind.Object || !first.TryGetProperty("id", out var idProperty))
+        using var response = await client.PostAsJsonAsync("/api/cari-accounts", new
         {
-            throw new InvalidOperationException("No buyer account found for export test.");
-        }
-
-        return idProperty.GetGuid();
+            code = "EXPORT", name = "Rapor müşterisi", type = 1, riskLimit = 0, maturityDays = 0
+        });
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<Guid>();
     }
 
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)
