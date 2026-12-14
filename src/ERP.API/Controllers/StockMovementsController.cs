@@ -14,9 +14,11 @@ using ERP.Application.Features.StockMovements.Queries.GetStockBalances;
 using ERP.Application.Features.StockMovements.Queries.GetStockMovementById;
 using ERP.Application.Features.StockMovements.Queries.GetStockMovements;
 using ERP.Domain.Constants;
+using ERP.Infrastructure.Persistence;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 
 namespace ERP.API.Controllers;
@@ -97,8 +99,11 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
     [ProducesResponseType(typeof(ApplyInventoryCountResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApplyInventoryCountResponse>> ApplyInventoryCount(
         [FromBody] ApplyInventoryCountRequest request,
+        [FromServices] ErpDbContext dbContext,
         CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.Serializable, cancellationToken);
         var currentUserId = GetCurrentUserId();
         var currentUserName = User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name;
         var result = await mediator.Send(
@@ -114,6 +119,7 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
                 request.Items.Select(x => new ApplyInventoryCountItem(x.ProductId, x.CountedQuantity)).ToList()),
             cancellationToken);
 
+        await transaction.CommitAsync(cancellationToken);
         return Ok(new ApplyInventoryCountResponse(
             result.SessionId,
             result.ReferenceNo,

@@ -21,6 +21,10 @@ public sealed class ApplyInventoryCountCommandHandler(
             var existingSession = await inventoryCountSessionRepository.GetByClientRequestIdAsync(clientRequestId, cancellationToken);
             if (existingSession is not null)
             {
+                if (existingSession.WarehouseId != request.WarehouseId ||
+                    (request.SessionId.HasValue && request.SessionId.Value != existingSession.Id))
+                    throw new ConflictException("The request ID belongs to another inventory count.");
+
                 return new ApplyInventoryCountResult(
                     existingSession.Id,
                     existingSession.ReferenceNo,
@@ -96,7 +100,7 @@ public sealed class ApplyInventoryCountCommandHandler(
                 Reason = StockMovementReason.InventoryAdjustment,
                 Quantity = Math.Abs(difference),
                 UnitPrice = 0m,
-                ReferenceNo = referenceNo,
+                ReferenceNo = NormalizeText(referenceNo, 50),
                 ReasonNote = BuildReasonNote(notes, systemQuantity, item.CountedQuantity),
                 MovementDateUtc = DateTime.UtcNow
             });
@@ -117,11 +121,6 @@ public sealed class ApplyInventoryCountCommandHandler(
                 DifferenceQuantity = difference,
                 CountedAtUtc = DateTime.UtcNow
             });
-        }
-
-        if (appliedMovements.Count > 0)
-        {
-            await stockMovementRepository.AddRangeAsync(appliedMovements, cancellationToken);
         }
 
         session.ReferenceNo = referenceNo;
@@ -146,6 +145,11 @@ public sealed class ApplyInventoryCountCommandHandler(
         else
         {
             await inventoryCountSessionRepository.AddWithItemsAsync(session, sessionItems, cancellationToken);
+        }
+
+        if (appliedMovements.Count > 0)
+        {
+            await stockMovementRepository.AddRangeAsync(appliedMovements, cancellationToken);
         }
 
         return new ApplyInventoryCountResult(

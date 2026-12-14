@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ERP.API.Contracts.StockMovements;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
 
@@ -8,6 +9,36 @@ namespace ERP.API.IntegrationTests;
 
 public sealed class BulkProductUpdateTests
 {
+    [Fact]
+    public async Task CountRetryKeepsStockMovementsPostedAfterTheOriginalCount()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var branchId = await CreateBranchAsync(client, await CreateCompanyAsync(client));
+        var warehouseId = await CreateWarehouseAsync(client, branchId);
+        var productId = await CreateProductAsync(client, "COUNT-RETRY", "Sayım ürünü");
+        var clientRequestId = Guid.NewGuid().ToString("N");
+        Task<HttpResponseMessage> Apply(Guid warehouse) => client.PostAsJsonAsync("/api/stock-movements/inventory-count",
+            new { warehouseId = warehouse, clientRequestId, referenceNo = new string('R', 80),
+                items = new[] { new { productId, countedQuantity = 4 } } });
+
+        using var first = await Apply(warehouseId);
+        first.EnsureSuccessStatusCode();
+        using var added = await client.PostAsJsonAsync("/api/products/bulk-stock-update",
+            new { warehouseId, items = new[] { new { productId, quantityDelta = 2, unitPrice = 5 } } });
+        added.EnsureSuccessStatusCode();
+        using var retry = await Apply(warehouseId);
+        retry.EnsureSuccessStatusCode();
+        Assert.Equal(await first.Content.ReadFromJsonAsync<ApplyInventoryCountResponse>(),
+            await retry.Content.ReadFromJsonAsync<ApplyInventoryCountResponse>());
+        using var wrongWarehouse = await Apply(Guid.NewGuid());
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, wrongWarehouse.StatusCode);
+        using var stock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.Equal(6, stock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == productId)
+            .GetProperty("balance").GetDecimal());
+    }
+
     [Fact]
     public async Task Dispatch_RetainsRemainingQuantityAndPostsStockOnlyOnApproval()
     {
