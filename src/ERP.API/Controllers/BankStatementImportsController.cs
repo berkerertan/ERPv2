@@ -20,7 +20,7 @@ public sealed class BankStatementImportsController(ErpDbContext db) : Controller
     [HttpPost]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(1_100_000)]
-    public async Task<IActionResult> Import(Guid bankAccountId, IFormFile file, CancellationToken token)
+    public async Task<IActionResult> Import(Guid bankAccountId, IFormFile file, [FromQuery] bool preview, CancellationToken token)
     {
         if (file.Length is 0 or > 1_000_000)
             return BadRequest("1 MB boyutunu aşmayan bir CSV dosyası seçin.");
@@ -78,6 +78,9 @@ public sealed class BankStatementImportsController(ErpDbContext db) : Controller
         }
         var balance = account.Balance + pending.Sum(row => row.Type == BankTransactionType.Collection ? row.Amount : -row.Amount);
         if (Math.Abs(balance) > 9999999999999999.99m) return BadRequest("Aktarım sonrası hesap bakiyesi sınırı aşıyor.");
+        if (preview)
+            return Ok(new { pending = pending.Count, skipped = rows.Count - pending.Count, currentBalance = account.Balance, projectedBalance = balance });
+
         account.Balance = balance;
         db.BankTransactions.AddRange(pending);
         await db.SaveChangesAsync(token);

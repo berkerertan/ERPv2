@@ -38,15 +38,21 @@ public sealed class BulkProductUpdateTests
         (await client.PostAsync(MatchPath(other) + "/" + finance, null)).EnsureSuccessStatusCode();
         var rows = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/bank-transactions?bankAccountId={bank}"));
         Assert.Single(rows.RootElement.EnumerateArray(), x => x.GetProperty("isStatementMatch").GetBoolean());
-        async Task<HttpResponseMessage> Import(string lines)
+        async Task<HttpResponseMessage> Import(string lines, bool preview = false)
         {
             using var form = new MultipartFormDataContent();
             form.Add(new StringContent("Tarih;Referans;Tutar;Açıklama\n" + lines), "file", "ekstre.csv");
-            return await client.PostAsync(bankPath.Replace("/transactions", "/statement-import"), form);
+            return await client.PostAsync(bankPath.Replace("/transactions", "/statement-import") + $"?preview={preview}", form);
         }
         using var invalid = await Import("2026-12-01;R1;12,50;Giriş\ninvalid");
         Assert.Equal(System.Net.HttpStatusCode.BadRequest, invalid.StatusCode);
         const string statement = "2026-12-01;R1;12,50;Giriş\n2026-12-01;R2;-2,00;Çıkış";
+        using var preview = await Import(statement, preview: true);
+        preview.EnsureSuccessStatusCode();
+        using var projected = JsonDocument.Parse(await preview.Content.ReadAsStringAsync());
+        Assert.Equal(2, projected.RootElement.GetProperty("pending").GetInt32());
+        Assert.Equal(200m, projected.RootElement.GetProperty("currentBalance").GetDecimal());
+        Assert.Equal(210.50m, projected.RootElement.GetProperty("projectedBalance").GetDecimal());
         using var imported = await Import(statement);
         imported.EnsureSuccessStatusCode();
         using var result = JsonDocument.Parse(await imported.Content.ReadAsStringAsync());
