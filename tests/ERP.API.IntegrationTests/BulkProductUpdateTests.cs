@@ -58,6 +58,27 @@ public sealed class BulkProductUpdateTests
         using var history = JsonDocument.Parse(await client.GetStringAsync(custodyPath));
         Assert.Equal(2, history.RootElement.GetArrayLength());
         Assert.Single(history.RootElement.EnumerateArray(), row => row.GetProperty("status").GetString() == "Returned");
+        var leavePath = $"{path}/{id}/leave";
+        var grant = new { year = DateTime.UtcNow.Year, days = 5 };
+        (await client.PostAsJsonAsync(leavePath + "/grants", grant)).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync(leavePath + "/grants", grant)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.GetAsync(leavePath)).StatusCode);
+        async Task<Guid> RequestLeave(string startDate, string endDate, int days)
+        {
+            using var response = await client.PostAsJsonAsync(leavePath + "/requests", new { startDate, endDate, days });
+            response.EnsureSuccessStatusCode();
+            using var entry = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return entry.RootElement.GetProperty("id").GetGuid();
+        }
+        var firstLeave = await RequestLeave("2027-01-04", "2027-01-06", 3);
+        var secondLeave = await RequestLeave("2027-01-11", "2027-01-13", 3);
+        Task<HttpResponseMessage> Decide(Guid leave) => client.PatchAsJsonAsync($"{leavePath}/requests/{leave}", new { status = "Approved" });
+        (await Decide(firstLeave)).EnsureSuccessStatusCode();
+        (await Decide(firstLeave)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Decide(secondLeave)).StatusCode);
+        using var leaveOverview = JsonDocument.Parse(await client.GetStringAsync(leavePath));
+        Assert.Equal(2m, leaveOverview.RootElement.GetProperty("balance").GetDecimal());
+        Assert.Equal(3, leaveOverview.RootElement.GetProperty("entries").GetArrayLength());
     }
 
     [Fact]

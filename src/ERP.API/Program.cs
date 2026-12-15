@@ -424,6 +424,16 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_AssetCustodies_TenantAccountId_FixedAssetId ON AssetCustodies(TenantAccountId, FixedAssetId)
                     WHERE ReturnedAtUtc IS NULL AND IsDeleted = 0;
                 """);
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS EmployeeLeaveEntries (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    EmployeeId TEXT NOT NULL REFERENCES Employees(Id), GrantYear INTEGER, StartDate TEXT, EndDate TEXT,
+                    Days TEXT NOT NULL, Status TEXT NOT NULL, CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_EmployeeLeaveEntries_EmployeeId_GrantYear
+                    ON EmployeeLeaveEntries(EmployeeId, GrantYear) WHERE GrantYear IS NOT NULL;
+                """);
             await transaction.CommitAsync();
             return;
         }

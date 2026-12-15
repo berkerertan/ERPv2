@@ -41,6 +41,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
     public DbSet<ProductionBatch> ProductionBatches => Set<ProductionBatch>();
     public DbSet<FixedAsset> FixedAssets => Set<FixedAsset>();
     public DbSet<Employee> Employees => Set<Employee>();
+    public DbSet<EmployeeLeaveEntry> EmployeeLeaveEntries => Set<EmployeeLeaveEntry>();
     public DbSet<AssetCustody> AssetCustodies => Set<AssetCustody>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
     public DbSet<InventoryCountSession> InventoryCountSessions => Set<InventoryCountSession>();
@@ -509,6 +510,16 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
                 .HasFilter("[ReturnedAtUtc] IS NULL AND [IsDeleted] = 0");
             builder.HasOne(x => x.FixedAsset).WithMany().HasForeignKey(x => x.FixedAssetId).OnDelete(DeleteBehavior.Restrict);
             builder.HasOne(x => x.Employee).WithMany().HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.Restrict);
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<EmployeeLeaveEntry>(builder =>
+        {
+            builder.ToTable("EmployeeLeaveEntries");
+            builder.Property(x => x.Days).HasPrecision(7, 2);
+            builder.Property(x => x.Status).HasMaxLength(10);
+            builder.HasIndex(x => new { x.EmployeeId, x.GrantYear }).IsUnique().HasFilter("[GrantYear] IS NOT NULL");
+            builder.HasOne<Employee>().WithMany().HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.Restrict);
             ConfigureTenantEntity(builder);
         });
 
