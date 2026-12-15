@@ -377,6 +377,10 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 );
                 CREATE INDEX IF NOT EXISTS IX_ProductionBatches_WorkOrderId ON ProductionBatches(WorkOrderId);
                 """);
+            var missingActualWaste = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('ProductionBatches') WHERE name = 'ActualWasteJson'").SingleAsync();
+            if (missingActualWaste == 0)
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE ProductionBatches ADD COLUMN ActualWasteJson TEXT NULL");
             await transaction.CommitAsync();
             return;
         }

@@ -13,5 +13,6 @@ public enum StockMovementReason
     ReturnIn = 9,
     ReturnOut = 10,
     ProductionConsumption = 11,
-    ProductionReceipt = 12
+    ProductionReceipt = 12,
+    ProductionWaste = 13
 }

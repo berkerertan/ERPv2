@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using ERP.API.Common;
 using ERP.Application.Abstractions.Persistence;
 using ERP.Domain.Entities;
@@ -15,7 +16,8 @@ namespace ERP.API.Controllers;
 public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMovementRepository stock) : ControllerBase
 {
     public sealed record WorkOrderRequest(Guid BomId, Guid WarehouseId, decimal PlannedQty, string AssignedTo, DateOnly PlannedDate, string? Notes);
-    public sealed record StatusRequest(string Status, decimal? Quantity = null, Guid? RequestId = null);
+    public sealed record StatusRequest(string Status, decimal? Quantity = null, Guid? RequestId = null,
+        Dictionary<Guid, decimal>? ActualWaste = null);
 
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken token)
@@ -57,6 +59,11 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
         if (order is null) return NotFound();
         var batches = await db.ProductionBatches.Where(b => b.WorkOrderId == id).ToListAsync(token);
         var completed = batches.Sum(b => b.Quantity);
+        var actualWaste = request.ActualWaste ?? [];
+        if (actualWaste.Count > 0 && (!request.Quantity.HasValue || actualWaste.Any(x =>
+            x.Value < 0 || x.Value > 999999999999999.999m || decimal.Round(x.Value, 3) != x.Value ||
+            !order.Recipe.Materials.Any(m => m.ProductId == x.Key))))
+            return BadRequest("Fiilî fire reçetedeki hammaddeler için girilmeli ve en fazla üç ondalık basamak içermelidir.");
         if (request.Quantity.HasValue != request.RequestId.HasValue ||
             (request.Quantity.HasValue && (request.Status != "Completed" || request.RequestId == Guid.Empty ||
                 request.Quantity <= 0 || decimal.Round(request.Quantity.Value, 3) != request.Quantity)))
@@ -65,7 +72,7 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
         {
             var prior = await db.ProductionBatches.SingleOrDefaultAsync(b => b.Id == request.RequestId.Value, token);
             if (prior is not null)
-                return prior.WorkOrderId == id && prior.Quantity == request.Quantity
+                return prior.WorkOrderId == id && prior.Quantity == request.Quantity && SameWaste(prior.ActualWasteJson, actualWaste)
                     ? Ok(Map(order, completed))
                     : Conflict("İşlem kimliği başka bir üretim kaydıyla kullanılmış.");
         }
@@ -89,19 +96,28 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
             decimal totalCost = 0;
             foreach (var material in order.Recipe.Materials)
             {
-                var quantity = RequiredQuantity(material, cumulativeQuantity) - RequiredQuantity(material, completed);
+                var net = RequiredQuantity(material, cumulativeQuantity, false) - RequiredQuantity(material, completed, false);
+                var estimated = RequiredQuantity(material, cumulativeQuantity) - RequiredQuantity(material, completed);
+                if (!actualWaste.ContainsKey(material.ProductId)) net = Math.Min(net, estimated);
+                var waste = actualWaste.GetValueOrDefault(material.ProductId, Math.Max(0m, estimated - net));
+                var quantity = net + waste;
                 if (quantity > 999999999999999.999m) return BadRequest("Hammadde miktarı stok sınırını aşıyor.");
                 if (quantity == 0) continue;
                 if (await stock.GetCurrentQuantityAsync(order.WarehouseId, material.ProductId, token) < quantity)
                     return Conflict($"Yetersiz hammadde stoğu ({material.ProductId}).");
                 totalCost += quantity * material.UnitCost;
-                movements.Add(Movement(order, material.ProductId, quantity, material.UnitCost, StockMovementType.Out, StockMovementReason.ProductionConsumption));
+                if (net > 0) movements.Add(Movement(order, material.ProductId, net, material.UnitCost, StockMovementType.Out, StockMovementReason.ProductionConsumption));
+                if (waste > 0) movements.Add(Movement(order, material.ProductId, waste, material.UnitCost, StockMovementType.Out, StockMovementReason.ProductionWaste));
             }
             var unitCost = decimal.Round(totalCost / batchQuantity, 2);
             if (unitCost > 9999999999999999.99m) return BadRequest("Mamul birim maliyeti stok sınırını aşıyor.");
             movements.Add(Movement(order, order.Recipe.OutputProductId, batchQuantity, unitCost, StockMovementType.In, StockMovementReason.ProductionReceipt));
             db.StockMovements.AddRange(movements);
-            db.ProductionBatches.Add(new ProductionBatch { Id = request.RequestId ?? Guid.NewGuid(), WorkOrderId = id, Quantity = batchQuantity });
+            db.ProductionBatches.Add(new ProductionBatch
+            {
+                Id = request.RequestId ?? Guid.NewGuid(), WorkOrderId = id, Quantity = batchQuantity,
+                ActualWasteJson = actualWaste.Count == 0 ? null : JsonSerializer.Serialize(actualWaste)
+            });
             completed = cumulativeQuantity;
         }
         if (request.Status != "Completed" || completed == order.PlannedQty) order.Status = request.Status;
@@ -115,8 +131,14 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
         .Include(o => o.Warehouse).Include(o => o.Recipe).ThenInclude(r => r.OutputProduct)
         .Include(o => o.Recipe).ThenInclude(r => r.Materials);
 
-    private static decimal RequiredQuantity(ProductionRecipeMaterial material, decimal output) =>
-        decimal.Ceiling(material.QuantityPerUnit * output * (1 + material.WastePercent / 100) * 1000) / 1000;
+    private static bool SameWaste(string? json, Dictionary<Guid, decimal> submitted)
+    {
+        var saved = json is null ? [] : JsonSerializer.Deserialize<Dictionary<Guid, decimal>>(json)!;
+        return saved.Count == submitted.Count && saved.All(pair => submitted.TryGetValue(pair.Key, out var value) && value == pair.Value);
+    }
+
+    private static decimal RequiredQuantity(ProductionRecipeMaterial material, decimal output, bool includeWaste = true) =>
+        decimal.Ceiling(material.QuantityPerUnit * output * (includeWaste ? 1 + material.WastePercent / 100 : 1) * 1000) / 1000;
 
     private static string OrderNo(ProductionWorkOrder order) => $"IE-{order.Id:N}";
 

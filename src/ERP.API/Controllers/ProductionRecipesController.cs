@@ -78,7 +78,7 @@ public sealed class ProductionRecipesController(ErpDbContext db) : ControllerBas
         unitProductionCost = decimal.Round(recipe.Materials.Sum(m => m.QuantityPerUnit * m.UnitCost * (1 + m.WastePercent / 100)), 2),
         ingredients = recipe.Materials.Select(m => new
         {
-            sku = m.Product.Code, materialName = m.Product.Name, unit = m.Product.Unit,
+            productId = m.ProductId, sku = m.Product.Code, materialName = m.Product.Name, unit = m.Product.Unit,
             m.QuantityPerUnit, m.UnitCost, m.WastePercent
         })
     };

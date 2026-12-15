@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Exceptions;
 using ERP.Domain.Entities;
 using ERP.Domain.Enums;
@@ -14,7 +14,7 @@ public sealed class CreateStockMovementCommandHandler(
 {
     public async Task<Guid> Handle(CreateStockMovementCommand request, CancellationToken cancellationToken)
     {
-        if (request.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt)
+        if (request.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt or StockMovementReason.ProductionWaste)
             throw new ConflictException("Üretim stok hareketleri iş emri tarafından yönetilir.");
         if (await warehouseRepository.GetByIdAsync(request.WarehouseId, cancellationToken) is null)
         {

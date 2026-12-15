@@ -19,4 +19,5 @@ public sealed class ProductionBatch : TenantOwnedEntity
 {
     public Guid WorkOrderId { get; set; }
     public decimal Quantity { get; set; }
+    public string? ActualWasteJson { get; set; }
 }

@@ -12,7 +12,7 @@ public sealed class DeleteStockMovementCommandHandler(IStockMovementRepository s
     {
         var movement = await stockMovementRepository.GetByIdAsync(request.StockMovementId, cancellationToken)
             ?? throw new NotFoundException("Stock movement not found.");
-        if (movement.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt)
+        if (movement.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt or StockMovementReason.ProductionWaste)
             throw new ConflictException("İş emrinden oluşan stok hareketi tek başına silinemez.");
 
         await stockMovementRepository.DeleteAsync(request.StockMovementId, cancellationToken);
