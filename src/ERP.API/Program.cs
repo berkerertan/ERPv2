@@ -381,6 +381,20 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 "SELECT COUNT(*) AS Value FROM pragma_table_info('ProductionBatches') WHERE name = 'ActualWasteJson'").SingleAsync();
             if (missingActualWaste == 0)
                 await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE ProductionBatches ADD COLUMN ActualWasteJson TEXT NULL");
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS FixedAssets (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    Name TEXT NOT NULL, Category TEXT NOT NULL, PurchaseDate TEXT NOT NULL, PurchaseCost TEXT NOT NULL,
+                    UsefulLifeYears INTEGER NOT NULL, Method TEXT NOT NULL, Location TEXT NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE TABLE IF NOT EXISTS FixedAssetDepreciations (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    FixedAssetId TEXT NOT NULL REFERENCES FixedAssets(Id) ON DELETE CASCADE, Period INTEGER NOT NULL,
+                    Amount TEXT NOT NULL, CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_FixedAssetDepreciations_FixedAssetId_Period ON FixedAssetDepreciations(FixedAssetId, Period);
+                """);
             await transaction.CommitAsync();
             return;
         }

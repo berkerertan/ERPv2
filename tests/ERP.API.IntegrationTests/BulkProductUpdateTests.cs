@@ -10,6 +10,33 @@ namespace ERP.API.IntegrationTests;
 public sealed class BulkProductUpdateTests
 {
     [Fact]
+    public async Task FixedAssetDepreciationPersistsEachElapsedPeriodOnce()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        const string path = "/api/fixed-assets";
+        using var create = await client.PostAsJsonAsync(path, new
+        {
+            name = "Depo rafı", category = "Depo Altyapı", purchaseDate = DateOnly.FromDateTime(DateTime.UtcNow.AddYears(-2)),
+            purchaseCost = 100m, usefulLifeYears = 3, method = "StraightLine", location = "Merkez"
+        });
+        Assert.Equal(System.Net.HttpStatusCode.Created, create.StatusCode);
+        using var card = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
+        var id = card.RootElement.GetProperty("id").GetGuid();
+        Task<HttpResponseMessage> Post(int period) => client.PostAsJsonAsync($"{path}/{id}/depreciate", new { period });
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Post(2)).StatusCode);
+        (await Post(1)).EnsureSuccessStatusCode();
+        (await Post(1)).EnsureSuccessStatusCode();
+        (await Post(2)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Post(3)).StatusCode);
+        using var cards = JsonDocument.Parse(await client.GetStringAsync(path));
+        var asset = Assert.Single(cards.RootElement.EnumerateArray());
+        Assert.Equal(66.66m, asset.GetProperty("accumulatedDepreciation").GetDecimal());
+        Assert.Equal(2, asset.GetProperty("depreciationHistory").GetArrayLength());
+    }
+
+    [Fact]
     public async Task ProductionRecipeStoresCatalogProductsAndCalculatesWasteAdjustedCost()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

@@ -39,6 +39,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
     public DbSet<ProductionRecipe> ProductionRecipes => Set<ProductionRecipe>();
     public DbSet<ProductionWorkOrder> ProductionWorkOrders => Set<ProductionWorkOrder>();
     public DbSet<ProductionBatch> ProductionBatches => Set<ProductionBatch>();
+    public DbSet<FixedAsset> FixedAssets => Set<FixedAsset>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
     public DbSet<InventoryCountSession> InventoryCountSessions => Set<InventoryCountSession>();
     public DbSet<InventoryCountSessionItem> InventoryCountSessionItems => Set<InventoryCountSessionItem>();
@@ -495,6 +496,25 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasIndex(x => new { x.TenantAccountId, x.Code }).IsUnique();
             builder.HasOne(x => x.OutputProduct).WithMany().HasForeignKey(x => x.OutputProductId).OnDelete(DeleteBehavior.Restrict);
             builder.HasMany(x => x.Materials).WithOne().HasForeignKey(x => x.ProductionRecipeId);
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<FixedAsset>(builder =>
+        {
+            builder.ToTable("FixedAssets");
+            builder.Property(x => x.Name).HasMaxLength(150);
+            builder.Property(x => x.Category).HasMaxLength(50);
+            builder.Property(x => x.Location).HasMaxLength(150);
+            builder.Property(x => x.Method).HasMaxLength(20);
+            builder.Property(x => x.PurchaseCost).HasPrecision(18, 2);
+            builder.HasMany(x => x.Depreciations).WithOne().HasForeignKey(x => x.FixedAssetId);
+            ConfigureTenantEntity(builder);
+        });
+        modelBuilder.Entity<FixedAssetDepreciation>(builder =>
+        {
+            builder.ToTable("FixedAssetDepreciations");
+            builder.Property(x => x.Amount).HasPrecision(18, 2);
+            builder.HasIndex(x => new { x.FixedAssetId, x.Period }).IsUnique();
             ConfigureTenantEntity(builder);
         });
 

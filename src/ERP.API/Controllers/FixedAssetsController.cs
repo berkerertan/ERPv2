@@ -1,0 +1,85 @@
+using System.Data;
+using ERP.API.Common;
+using ERP.Domain.Entities;
+using ERP.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace ERP.API.Controllers;
+
+[ApiController]
+[Route("api/fixed-assets")]
+[RequirePolicy("TierUserOrAdmin")]
+public sealed class FixedAssetsController(ErpDbContext db) : ControllerBase
+{
+    public sealed record AssetRequest(string Name, string Category, DateOnly PurchaseDate,
+        decimal PurchaseCost, int UsefulLifeYears, string Method, string Location);
+    public sealed record DepreciationRequest(int Period);
+
+    [HttpGet]
+    public async Task<IActionResult> List(CancellationToken token)
+    {
+        var assets = await db.FixedAssets.AsNoTracking().Include(a => a.Depreciations)
+            .OrderByDescending(a => a.PurchaseDate).ToListAsync(token);
+        return Ok(assets.Select(Map));
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Create(AssetRequest request, CancellationToken token)
+    {
+        if (request.Name.Trim().Length is 0 or > 150 || request.Location.Length > 150 ||
+            request.PurchaseDate == default || request.PurchaseDate > Today ||
+            request.UsefulLifeYears is < 1 or > 100 || request.PurchaseCost <= 0 ||
+            request.PurchaseCost > 9999999999999999.99m || decimal.Round(request.PurchaseCost, 2) != request.PurchaseCost ||
+            request.Method is not ("StraightLine" or "DecliningBalance") ||
+            request.Category is not ("Makine & Teçhizat" or "Taşıtlar" or "Demirbaş & IT" or "Depo Altyapı"))
+            return BadRequest("Sabit kıymet bilgileri geçersiz.");
+        var asset = new FixedAsset
+        {
+            Name = request.Name.Trim(), Category = request.Category, PurchaseDate = request.PurchaseDate,
+            PurchaseCost = request.PurchaseCost, UsefulLifeYears = request.UsefulLifeYears,
+            Method = request.Method, Location = request.Location.Trim()
+        };
+        db.FixedAssets.Add(asset);
+        await db.SaveChangesAsync(token);
+        return StatusCode(StatusCodes.Status201Created, Map(asset));
+    }
+
+    [HttpPost("{id:guid}/depreciate")]
+    public async Task<IActionResult> Depreciate(Guid id, DepreciationRequest request, CancellationToken token)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        var asset = await db.FixedAssets.Include(a => a.Depreciations).SingleOrDefaultAsync(a => a.Id == id, token);
+        if (asset is null) return NotFound();
+        if (asset.Depreciations.Any(p => p.Period == request.Period)) return Ok(Map(asset));
+        if (request.Period != NextPeriod(asset))
+            return Conflict("Kaydedilebilecek bir sonraki amortisman dönemi seçilmelidir.");
+        var remaining = asset.PurchaseCost - asset.Depreciations.Sum(p => p.Amount);
+        var annual = asset.Method == "StraightLine" ? asset.PurchaseCost / asset.UsefulLifeYears : remaining * 2 / asset.UsefulLifeYears;
+        var amount = request.Period == asset.UsefulLifeYears ? remaining : Math.Min(remaining, decimal.Round(annual, 2));
+        db.Set<FixedAssetDepreciation>().Add(new FixedAssetDepreciation
+        {
+            FixedAssetId = asset.Id, Period = request.Period, Amount = amount
+        });
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Ok(Map(asset));
+    }
+
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow);
+
+    private static int? NextPeriod(FixedAsset asset)
+    {
+        var next = asset.Depreciations.Count + 1;
+        return next <= asset.UsefulLifeYears && asset.PurchaseDate.AddYears(next) <= Today &&
+            asset.Depreciations.Sum(p => p.Amount) < asset.PurchaseCost ? next : null;
+    }
+
+    private static object Map(FixedAsset asset) => new
+    {
+        asset.Id, assetNo = $"SK-{asset.Id:N}", asset.Name, asset.Category, asset.PurchaseDate, asset.PurchaseCost,
+        asset.UsefulLifeYears, asset.Method, accumulatedDepreciation = asset.Depreciations.Sum(p => p.Amount),
+        asset.Location, status = "Active", nextDepreciationPeriod = NextPeriod(asset),
+        depreciationHistory = asset.Depreciations.OrderBy(p => p.Period).Select(p => new { p.Period, p.Amount, p.CreatedAtUtc })
+    };
+}
