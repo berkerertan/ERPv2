@@ -34,6 +34,30 @@ public sealed class BulkProductUpdateTests
         Assert.Equal("OnLeave", persisted.GetProperty("status").GetString());
         using var isolated = JsonDocument.Parse(await other.GetStringAsync(path));
         Assert.Empty(isolated.RootElement.EnumerateArray());
+        using var newAsset = await client.PostAsJsonAsync("/api/fixed-assets", new
+        {
+            name = "El terminali", category = "Demirbaş & IT", purchaseDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            purchaseCost = 100, usefulLifeYears = 3, method = "StraightLine", location = "Depo"
+        });
+        newAsset.EnsureSuccessStatusCode();
+        using var asset = JsonDocument.Parse(await newAsset.Content.ReadAsStringAsync());
+        var fixedAssetId = asset.RootElement.GetProperty("id").GetGuid();
+        const string custodyPath = "/api/hr-assets/assets";
+        Task<HttpResponseMessage> Assign() => client.PostAsJsonAsync(custodyPath, new { fixedAssetId, employeeId = id, serialNo = "SN01" });
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await Assign()).StatusCode);
+        (await client.PatchAsJsonAsync($"{path}/{id}/status", new { status = "Active" })).EnsureSuccessStatusCode();
+        using var assigned = await Assign();
+        Assert.Equal(System.Net.HttpStatusCode.Created, assigned.StatusCode);
+        using var assignment = JsonDocument.Parse(await assigned.Content.ReadAsStringAsync());
+        var assignmentId = assignment.RootElement.GetProperty("id").GetGuid();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Assign()).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.NotFound,
+            (await other.PatchAsJsonAsync($"{custodyPath}/{assignmentId}/status", new { status = "Returned" })).StatusCode);
+        (await client.PatchAsJsonAsync($"{custodyPath}/{assignmentId}/status", new { status = "Returned" })).EnsureSuccessStatusCode();
+        (await Assign()).EnsureSuccessStatusCode();
+        using var history = JsonDocument.Parse(await client.GetStringAsync(custodyPath));
+        Assert.Equal(2, history.RootElement.GetArrayLength());
+        Assert.Single(history.RootElement.EnumerateArray(), row => row.GetProperty("status").GetString() == "Returned");
     }
 
     [Fact]
