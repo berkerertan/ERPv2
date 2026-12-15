@@ -56,6 +56,16 @@ public sealed class BulkProductUpdateTests
         Assert.Equal(2, lines.Count);
         Assert.Equal(33.33m, lines.Sum(l => l.GetProperty("debit").GetDecimal()));
         Assert.Equal(33.33m, lines.Sum(l => l.GetProperty("credit").GetDecimal()));
+        var reportPath = $"{path}/reconciliation?asOf={DateTime.UtcNow:yyyy-MM-dd}";
+        using var beforePosting = JsonDocument.Parse(await client.GetStringAsync(reportPath));
+        Assert.Equal(66.66m, beforePosting.RootElement.GetProperty("open").GetDecimal());
+        Assert.Contains(beforePosting.RootElement.GetProperty("rows").EnumerateArray(),
+            row => row.GetProperty("status").GetString() == "Draft");
+        using var post = await client.PostAsync($"/api/accounting/journal-entries/{journalId}/post", null);
+        post.EnsureSuccessStatusCode();
+        using var afterPosting = JsonDocument.Parse(await client.GetStringAsync(reportPath));
+        Assert.Equal(33.33m, afterPosting.RootElement.GetProperty("posted").GetDecimal());
+        Assert.Equal(33.33m, afterPosting.RootElement.GetProperty("open").GetDecimal());
     }
 
     [Fact]

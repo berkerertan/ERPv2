@@ -1,6 +1,7 @@
 using System.Data;
 using ERP.API.Common;
 using ERP.Domain.Entities;
+using ERP.Domain.Enums;
 using ERP.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +24,38 @@ public sealed class FixedAssetsController(ErpDbContext db) : ControllerBase
         var assets = await db.FixedAssets.AsNoTracking().Include(a => a.Depreciations)
             .OrderByDescending(a => a.PurchaseDate).ToListAsync(token);
         return Ok(assets.Select(Map));
+    }
+
+    [HttpGet("reconciliation")]
+    public async Task<IActionResult> Reconcile([FromQuery] DateOnly asOf, CancellationToken token)
+    {
+        if (asOf == default || asOf > Today) return BadRequest("Geçerli bir rapor tarihi seçin.");
+        var periods = await (
+            from asset in db.FixedAssets.AsNoTracking()
+            from period in asset.Depreciations
+            join entry in db.JournalEntries on period.JournalEntryId equals (Guid?)entry.Id into entries
+            from entry in entries.DefaultIfEmpty()
+            where asset.PurchaseDate <= asOf && period.Amount > 0
+            select new
+            {
+                asset.Id, asset.Name, asset.PurchaseDate, period.Period, period.Amount,
+                JournalEntryId = (Guid?)entry.Id, VoucherNo = entry.VoucherNo, State = (JournalEntryStatus?)entry.Status
+            }).ToListAsync(token);
+        var rows = periods.Select(p => new
+        {
+            assetId = p.Id, assetName = p.Name, p.Period, periodDate = p.PurchaseDate.AddYears(p.Period), p.Amount,
+            p.JournalEntryId, p.VoucherNo,
+            status = p.State switch
+            {
+                JournalEntryStatus.Posted => "Posted",
+                JournalEntryStatus.Draft => "Draft",
+                JournalEntryStatus.Reversed => "Reversed",
+                _ => "Missing"
+            }
+        }).Where(p => p.periodDate <= asOf).OrderBy(p => p.periodDate).ThenBy(p => p.assetName).ToList();
+        var recorded = rows.Sum(p => p.Amount);
+        var posted = rows.Where(p => p.status == "Posted").Sum(p => p.Amount);
+        return Ok(new { asOf, recorded, posted, open = recorded - posted, rows });
     }
 
     [HttpPost]
