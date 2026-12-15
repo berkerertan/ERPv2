@@ -28,6 +28,18 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
         return Ok(orders.Select(o => Map(o, completed[o.Id].Sum(b => b.Quantity))));
     }
 
+    [HttpGet("{id:guid}/batches")]
+    public async Task<IActionResult> ListBatches(Guid id, CancellationToken token)
+    {
+        if (!await db.ProductionWorkOrders.AnyAsync(o => o.Id == id, token)) return NotFound();
+        var batches = await db.ProductionBatches.AsNoTracking().Where(b => b.WorkOrderId == id)
+            .OrderByDescending(b => b.CreatedAtUtc).ThenBy(b => b.Id).ToListAsync(token);
+        return Ok(batches.Select(batch => new
+        {
+            batch.Id, batch.Quantity, batch.CreatedAtUtc, actualWaste = ReadWaste(batch.ActualWasteJson)
+        }));
+    }
+
     [HttpPost]
     public async Task<IActionResult> Create(WorkOrderRequest request, CancellationToken token)
     {
@@ -133,9 +145,12 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
 
     private static bool SameWaste(string? json, Dictionary<Guid, decimal> submitted)
     {
-        var saved = json is null ? [] : JsonSerializer.Deserialize<Dictionary<Guid, decimal>>(json)!;
+        var saved = ReadWaste(json);
         return saved.Count == submitted.Count && saved.All(pair => submitted.TryGetValue(pair.Key, out var value) && value == pair.Value);
     }
+
+    private static Dictionary<Guid, decimal> ReadWaste(string? json) =>
+        json is null ? [] : JsonSerializer.Deserialize<Dictionary<Guid, decimal>>(json)!;
 
     private static decimal RequiredQuantity(ProductionRecipeMaterial material, decimal output, bool includeWaste = true) =>
         decimal.Ceiling(material.QuantityPerUnit * output * (includeWaste ? 1 + material.WastePercent / 100 : 1) * 1000) / 1000;

@@ -64,6 +64,11 @@ public sealed class BulkProductUpdateTests
             .GetProperty("balance").GetDecimal();
         Assert.Equal(3.1m, Balance(materialId));
         Assert.Equal(3m, Balance(outputId));
+        using var history = JsonDocument.Parse(await client.GetStringAsync(statusPath.Replace("/status", "/batches")));
+        Assert.Equal(2, history.RootElement.GetArrayLength());
+        var firstBatch = history.RootElement.EnumerateArray().Single(row => row.GetProperty("id").GetGuid() == batchId);
+        Assert.Equal(1m, firstBatch.GetProperty("quantity").GetDecimal());
+        Assert.Equal(0.5m, firstBatch.GetProperty("actualWaste").GetProperty(materialId.ToString()).GetDecimal());
     }
 
     [Fact]
