@@ -37,6 +37,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
     public DbSet<Warehouse> Warehouses => Set<Warehouse>();
     public DbSet<Product> Products => Set<Product>();
     public DbSet<ProductionRecipe> ProductionRecipes => Set<ProductionRecipe>();
+    public DbSet<ProductionWorkOrder> ProductionWorkOrders => Set<ProductionWorkOrder>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
     public DbSet<InventoryCountSession> InventoryCountSessions => Set<InventoryCountSession>();
     public DbSet<InventoryCountSessionItem> InventoryCountSessionItems => Set<InventoryCountSessionItem>();
@@ -493,6 +494,18 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasIndex(x => new { x.TenantAccountId, x.Code }).IsUnique();
             builder.HasOne(x => x.OutputProduct).WithMany().HasForeignKey(x => x.OutputProductId).OnDelete(DeleteBehavior.Restrict);
             builder.HasMany(x => x.Materials).WithOne().HasForeignKey(x => x.ProductionRecipeId);
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<ProductionWorkOrder>(builder =>
+        {
+            builder.ToTable("ProductionWorkOrders");
+            builder.Property(x => x.PlannedQty).HasPrecision(18, 3);
+            builder.Property(x => x.AssignedTo).HasMaxLength(100);
+            builder.Property(x => x.Notes).HasMaxLength(500);
+            builder.Property(x => x.Status).HasMaxLength(20);
+            builder.HasOne(x => x.Recipe).WithMany().HasForeignKey(x => x.RecipeId).OnDelete(DeleteBehavior.Restrict);
+            builder.HasOne(x => x.Warehouse).WithMany().HasForeignKey(x => x.WarehouseId).OnDelete(DeleteBehavior.Restrict);
             ConfigureTenantEntity(builder);
         });
 

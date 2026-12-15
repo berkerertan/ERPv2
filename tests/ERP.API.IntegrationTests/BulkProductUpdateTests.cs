@@ -15,8 +15,8 @@ public sealed class BulkProductUpdateTests
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
-        await CreateProductAsync(client, "OUTPUT", "Mamul");
-        await CreateProductAsync(client, "MATERIAL", "Hammadde");
+        var outputId = await CreateProductAsync(client, "OUTPUT", "Mamul");
+        var materialId = await CreateProductAsync(client, "MATERIAL", "Hammadde");
         const string path = "/api/production/boms";
         var recipe = new { code = "RECIPE", outputProductCode = "OUTPUT", estimatedMinutes = 10, isActive = true,
             ingredients = new[] { new { sku = "MATERIAL", quantityPerUnit = 2, unitCost = 5, wastePercent = 10 } } };
@@ -29,6 +29,29 @@ public sealed class BulkProductUpdateTests
         Assert.Equal("Hammadde", persisted.GetProperty("ingredients")[0].GetProperty("materialName").GetString());
         using var duplicate = await client.PostAsJsonAsync(path, recipe);
         Assert.Equal(System.Net.HttpStatusCode.Conflict, duplicate.StatusCode);
+        var warehouseId = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        using var order = await client.PostAsJsonAsync("/api/production/work-orders", new
+        {
+            bomId = persisted.GetProperty("id").GetGuid(), warehouseId, plannedQty = 3, assignedTo = "", plannedDate = "2026-12-15"
+        });
+        order.EnsureSuccessStatusCode();
+        using var orderDoc = JsonDocument.Parse(await order.Content.ReadAsStringAsync());
+        var statusPath = $"/api/production/work-orders/{orderDoc.RootElement.GetProperty("id").GetGuid()}/status";
+        Task<HttpResponseMessage> SetStatus(string status) => client.PatchAsJsonAsync(statusPath, new { status });
+        (await SetStatus("InProgress")).EnsureSuccessStatusCode();
+        (await SetStatus("QualityCheck")).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await SetStatus("Completed")).StatusCode);
+        (await client.PostAsJsonAsync("/api/products/bulk-stock-update", new
+        {
+            warehouseId, items = new[] { new { productId = materialId, quantityDelta = 10, unitPrice = 5 } }
+        })).EnsureSuccessStatusCode();
+        (await SetStatus("Completed")).EnsureSuccessStatusCode();
+        (await SetStatus("Completed")).EnsureSuccessStatusCode();
+        using var balances = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        decimal Balance(Guid product) => balances.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == product)
+            .GetProperty("balance").GetDecimal();
+        Assert.Equal(3.4m, Balance(materialId));
+        Assert.Equal(3m, Balance(outputId));
     }
 
     [Fact]

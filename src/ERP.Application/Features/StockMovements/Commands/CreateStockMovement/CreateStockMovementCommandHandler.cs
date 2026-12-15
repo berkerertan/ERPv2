@@ -14,6 +14,8 @@ public sealed class CreateStockMovementCommandHandler(
 {
     public async Task<Guid> Handle(CreateStockMovementCommand request, CancellationToken cancellationToken)
     {
+        if (request.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt)
+            throw new ConflictException("Üretim stok hareketleri iş emri tarafından yönetilir.");
         if (await warehouseRepository.GetByIdAsync(request.WarehouseId, cancellationToken) is null)
         {
             throw new NotFoundException("Warehouse not found.");

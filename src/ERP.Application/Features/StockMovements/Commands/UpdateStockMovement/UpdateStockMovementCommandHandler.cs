@@ -15,6 +15,9 @@ public sealed class UpdateStockMovementCommandHandler(
     {
         var movement = await stockMovementRepository.GetByIdAsync(request.StockMovementId, cancellationToken)
             ?? throw new NotFoundException("Stock movement not found.");
+        if (movement.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt ||
+            request.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt)
+            throw new ConflictException("Üretim stok hareketleri iş emri tarafından yönetilir.");
 
         if (await warehouseRepository.GetByIdAsync(request.WarehouseId, cancellationToken) is null)
         {

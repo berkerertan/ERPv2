@@ -1,5 +1,6 @@
 using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Exceptions;
+using ERP.Domain.Enums;
 using MediatR;
 
 namespace ERP.Application.Features.StockMovements.Commands.DeleteStockMovement;
@@ -9,10 +10,10 @@ public sealed class DeleteStockMovementCommandHandler(IStockMovementRepository s
 {
     public async Task Handle(DeleteStockMovementCommand request, CancellationToken cancellationToken)
     {
-        if (await stockMovementRepository.GetByIdAsync(request.StockMovementId, cancellationToken) is null)
-        {
-            throw new NotFoundException("Stock movement not found.");
-        }
+        var movement = await stockMovementRepository.GetByIdAsync(request.StockMovementId, cancellationToken)
+            ?? throw new NotFoundException("Stock movement not found.");
+        if (movement.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt)
+            throw new ConflictException("İş emrinden oluşan stok hareketi tek başına silinemez.");
 
         await stockMovementRepository.DeleteAsync(request.StockMovementId, cancellationToken);
     }
