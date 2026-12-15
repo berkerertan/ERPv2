@@ -486,10 +486,10 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
     }
 
     [HttpPost("{id:guid}/send")]
-    [ProducesResponseType(typeof(InvoiceDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<InvoiceDto>> Send(Guid id, CancellationToken cancellationToken)
     {
-        var invoice = await dbContext.Invoices.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        var invoice = await dbContext.Invoices.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (invoice is null)
         {
             return NotFound();
@@ -500,19 +500,8 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return BadRequest("Only draft invoices can be sent.");
         }
 
-        var stamp = DateTime.UtcNow;
-        invoice.Status = InvoiceStatus.Sent;
-        invoice.InvoiceNumber = string.IsNullOrWhiteSpace(invoice.InvoiceNumber)
-            ? $"INV{stamp:yyyyMMdd}-{stamp:HHmmss}"
-            : invoice.InvoiceNumber;
-        invoice.Uuid ??= Guid.NewGuid().ToString("D").ToUpperInvariant();
-        invoice.Ettn ??= Guid.NewGuid().ToString("D").ToUpperInvariant();
-        invoice.GibResponseCode = "200";
-        invoice.GibResponseDescription = "Sent to GIB queue";
-        invoice.UpdatedAtUtc = stamp;
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Ok(MapInvoice(invoice));
+        return Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+            detail: "E-belge gönderimi için entegratör bağlantısı henüz yapılandırılmadı.");
     }
 
     [HttpPost("{id:guid}/cancel")]
@@ -525,6 +514,11 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return NotFound();
         }
 
+        if (invoice.Status == InvoiceStatus.Cancelled) return Ok(MapInvoice(invoice));
+        if (invoice.Status != InvoiceStatus.Draft)
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                detail: "Bu belgenin iptali için entegratör bağlantısı gerekir.");
+
         invoice.Status = InvoiceStatus.Cancelled;
         if (!string.IsNullOrWhiteSpace(request.Reason))
         {
@@ -533,8 +527,6 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
                 : $"{invoice.Notes}\nCancel reason: {request.Reason}";
         }
 
-        invoice.GibResponseCode = "CANCELLED";
-        invoice.GibResponseDescription = request.Reason;
         invoice.UpdatedAtUtc = DateTime.UtcNow;
 
         await dbContext.SaveChangesAsync(cancellationToken);

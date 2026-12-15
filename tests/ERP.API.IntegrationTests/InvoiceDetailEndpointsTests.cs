@@ -23,6 +23,9 @@ public sealed class InvoiceDetailEndpointsTests
         var cariId = await CreateCariAsync(client, $"INV-C-{ts}", $"Invoice Cari {ts}");
         var invoiceId = await CreateInvoiceAsync(client, productId, cariId, $"INV-{ts}");
 
+        using var send = await client.PostAsync($"/api/invoices/{invoiceId}/send", null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, send.StatusCode);
+
         var detailResponse = await client.GetAsync($"/api/invoices/{invoiceId}/detail");
         detailResponse.EnsureSuccessStatusCode();
 
@@ -32,6 +35,9 @@ public sealed class InvoiceDetailEndpointsTests
         Assert.Equal(invoiceId, root.GetProperty("invoice").GetProperty("id").GetGuid());
         Assert.True(root.GetProperty("items").GetArrayLength() >= 1);
         Assert.Equal("1234567890", root.GetProperty("invoice").GetProperty("taxNumber").GetString());
+        Assert.Equal(1, root.GetProperty("invoice").GetProperty("status").GetInt32());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("invoice").GetProperty("gibResponseCode").ValueKind);
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("invoice").GetProperty("ettn").ValueKind);
     }
 
     [Fact]
