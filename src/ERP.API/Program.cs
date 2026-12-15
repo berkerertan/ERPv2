@@ -348,6 +348,23 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 """).SingleAsync();
             if (missingStatementMatch > 0)
                 await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE BankTransactions ADD COLUMN IsStatementMatch INTEGER NOT NULL DEFAULT 0");
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS ProductionRecipes (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    Code TEXT NOT NULL, OutputProductId TEXT NOT NULL REFERENCES Products(Id),
+                    EstimatedMinutes INTEGER NOT NULL, IsActive INTEGER NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_ProductionRecipes_TenantAccountId_Code ON ProductionRecipes(TenantAccountId, Code);
+                CREATE TABLE IF NOT EXISTS ProductionRecipeMaterials (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    ProductionRecipeId TEXT NOT NULL REFERENCES ProductionRecipes(Id) ON DELETE CASCADE,
+                    ProductId TEXT NOT NULL REFERENCES Products(Id), QuantityPerUnit TEXT NOT NULL,
+                    UnitCost TEXT NOT NULL, WastePercent TEXT NOT NULL, CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE INDEX IF NOT EXISTS IX_ProductionRecipeMaterials_ProductionRecipeId ON ProductionRecipeMaterials(ProductionRecipeId);
+                """);
             await transaction.CommitAsync();
             return;
         }

@@ -36,6 +36,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
     public DbSet<Branch> Branches => Set<Branch>();
     public DbSet<Warehouse> Warehouses => Set<Warehouse>();
     public DbSet<Product> Products => Set<Product>();
+    public DbSet<ProductionRecipe> ProductionRecipes => Set<ProductionRecipe>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
     public DbSet<InventoryCountSession> InventoryCountSessions => Set<InventoryCountSession>();
     public DbSet<InventoryCountSessionItem> InventoryCountSessionItems => Set<InventoryCountSessionItem>();
@@ -482,6 +483,26 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
                 .HasForeignKey(x => x.DefaultWarehouseId)
                 .OnDelete(DeleteBehavior.SetNull);
 
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<ProductionRecipe>(builder =>
+        {
+            builder.ToTable("ProductionRecipes");
+            builder.Property(x => x.Code).HasMaxLength(30).IsRequired();
+            builder.HasIndex(x => new { x.TenantAccountId, x.Code }).IsUnique();
+            builder.HasOne(x => x.OutputProduct).WithMany().HasForeignKey(x => x.OutputProductId).OnDelete(DeleteBehavior.Restrict);
+            builder.HasMany(x => x.Materials).WithOne().HasForeignKey(x => x.ProductionRecipeId);
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<ProductionRecipeMaterial>(builder =>
+        {
+            builder.ToTable("ProductionRecipeMaterials");
+            builder.Property(x => x.QuantityPerUnit).HasPrecision(18, 3);
+            builder.Property(x => x.UnitCost).HasPrecision(18, 2);
+            builder.Property(x => x.WastePercent).HasPrecision(5, 2);
+            builder.HasOne(x => x.Product).WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
             ConfigureTenantEntity(builder);
         });
 

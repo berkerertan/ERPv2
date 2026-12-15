@@ -10,6 +10,28 @@ namespace ERP.API.IntegrationTests;
 public sealed class BulkProductUpdateTests
 {
     [Fact]
+    public async Task ProductionRecipeStoresCatalogProductsAndCalculatesWasteAdjustedCost()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        await CreateProductAsync(client, "OUTPUT", "Mamul");
+        await CreateProductAsync(client, "MATERIAL", "Hammadde");
+        const string path = "/api/production/boms";
+        var recipe = new { code = "RECIPE", outputProductCode = "OUTPUT", estimatedMinutes = 10, isActive = true,
+            ingredients = new[] { new { sku = "MATERIAL", quantityPerUnit = 2, unitCost = 5, wastePercent = 10 } } };
+        using var created = await client.PostAsJsonAsync(path, recipe);
+        Assert.Equal(System.Net.HttpStatusCode.Created, created.StatusCode);
+        using var recipes = JsonDocument.Parse(await client.GetStringAsync(path));
+        var persisted = Assert.Single(recipes.RootElement.EnumerateArray());
+        Assert.Equal(11m, persisted.GetProperty("unitProductionCost").GetDecimal());
+        Assert.Equal("Mamul", persisted.GetProperty("productName").GetString());
+        Assert.Equal("Hammadde", persisted.GetProperty("ingredients")[0].GetProperty("materialName").GetString());
+        using var duplicate = await client.PostAsJsonAsync(path, recipe);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, duplicate.StatusCode);
+    }
+
+    [Fact]
     public async Task BankStatementMatchIsUniqueAndCanBeUndone()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
