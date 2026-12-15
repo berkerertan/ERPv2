@@ -17,7 +17,8 @@ public sealed class BulkProductUpdateTests
         using var other = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
         other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
-        var branchId = await CreateBranchAsync(client, await CreateCompanyAsync(client));
+        var companyId = await CreateCompanyAsync(client);
+        var branchId = await CreateBranchAsync(client, companyId);
         const string path = "/api/hr-assets/employees";
         var request = new { employeeCode = "PRS-01", fullName = "Deneme Personeli", department = "Depo", title = "Operatör", phone = "", branchId };
         using var create = await client.PostAsJsonAsync(path, request);
@@ -79,6 +80,19 @@ public sealed class BulkProductUpdateTests
         using var leaveOverview = JsonDocument.Parse(await client.GetStringAsync(leavePath));
         Assert.Equal(2m, leaveOverview.RootElement.GetProperty("balance").GetDecimal());
         Assert.Equal(3, leaveOverview.RootElement.GetProperty("entries").GetArrayLength());
+        var newBranch = await CreateBranchAsync(client, companyId, "TRANSFER");
+        var transfer = request with { branchId = newBranch, title = "Depo sorumlusu" };
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.PutAsJsonAsync($"{path}/{id}", transfer)).StatusCode);
+        using var moved = await client.PutAsJsonAsync($"{path}/{id}", transfer);
+        moved.EnsureSuccessStatusCode();
+        using var updatedEmployee = JsonDocument.Parse(await moved.Content.ReadAsStringAsync());
+        Assert.Equal(newBranch, updatedEmployee.RootElement.GetProperty("branchId").GetGuid());
+        Assert.Equal("Active", updatedEmployee.RootElement.GetProperty("status").GetString());
+        var cancelPath = $"{leavePath}/requests/{firstLeave}";
+        (await client.PatchAsJsonAsync(cancelPath, new { status = "Cancelled" })).EnsureSuccessStatusCode();
+        (await client.PatchAsJsonAsync(cancelPath, new { status = "Cancelled" })).EnsureSuccessStatusCode();
+        using var restored = JsonDocument.Parse(await client.GetStringAsync(leavePath));
+        Assert.Equal(5m, restored.RootElement.GetProperty("balance").GetDecimal());
     }
 
     [Fact]
@@ -481,12 +495,12 @@ public sealed class BulkProductUpdateTests
         return await DeserializeGuidAsync(response);
     }
 
-    private static async Task<Guid> CreateBranchAsync(HttpClient client, Guid companyId)
+    private static async Task<Guid> CreateBranchAsync(HttpClient client, Guid companyId, string? code = null)
     {
         var response = await client.PostAsJsonAsync("/api/branches", new
         {
             companyId,
-            code = $"BR{DateTime.UtcNow:HHmmss}",
+            code = code ?? $"BR{DateTime.UtcNow:HHmmss}",
             name = "Bulk Branch"
         });
         response.EnsureSuccessStatusCode();

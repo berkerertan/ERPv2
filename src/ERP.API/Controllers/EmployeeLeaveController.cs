@@ -65,13 +65,14 @@ public sealed class EmployeeLeaveController(ErpDbContext db) : ControllerBase
     [HttpPatch("requests/{id:guid}")]
     public async Task<IActionResult> Decide(Guid employeeId, Guid id, DecisionRequest request, CancellationToken token)
     {
-        if (request.Status is not ("Approved" or "Rejected")) return BadRequest("Onay veya ret seçin.");
+        if (request.Status is not ("Approved" or "Rejected" or "Cancelled")) return BadRequest("Onay, ret veya iptal seçin.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var entries = await Entries(employeeId, token);
         var entry = entries.SingleOrDefault(e => e.Id == id && e.GrantYear == null);
         if (entry is null) return NotFound();
         if (entry.Status == request.Status) return Ok(Map(entry));
-        if (entry.Status != "Pending") return Conflict("Karara bağlanan talep değiştirilemez.");
+        if (entry.Status != "Pending" && (entry.Status != "Approved" || request.Status != "Cancelled"))
+            return Conflict("Talep bu duruma geçirilemez.");
         if (request.Status == "Approved" && entry.Days > Balance(entries)) return Conflict("İzin bakiyesi yetersiz.");
         entry.Status = request.Status;
         entry.UpdatedAtUtc = DateTime.UtcNow;

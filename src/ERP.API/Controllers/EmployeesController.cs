@@ -26,22 +26,51 @@ public sealed class EmployeesController(ErpDbContext db) : ControllerBase
     public async Task<IActionResult> Create(EmployeeRequest request, CancellationToken token)
     {
         var code = request.EmployeeCode.Trim().ToUpperInvariant();
-        if (code.Length is 0 or > 30 || request.FullName.Trim().Length is 0 or > 150 ||
-            request.Department.Trim().Length > 100 || request.Title.Trim().Length > 100 || request.Phone.Trim().Length > 30)
+        if (!Valid(request, code))
             return BadRequest("Sicil numarası, ad soyad ve kart alanlarını kontrol edin.");
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var branch = await db.Branches.SingleOrDefaultAsync(b => b.Id == request.BranchId, token);
         if (branch is null) return BadRequest("Geçerli bir şube seçin.");
         if (await db.Employees.AnyAsync(e => e.EmployeeCode == code, token)) return Conflict("Sicil numarası kullanılıyor.");
-        var employee = new Employee
-        {
-            EmployeeCode = code, FullName = request.FullName.Trim(), Branch = branch,
-            Department = request.Department.Trim(), Title = request.Title.Trim(), Phone = request.Phone.Trim()
-        };
+        var employee = new Employee();
+        Apply(employee, request, code, branch);
         db.Employees.Add(employee);
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return StatusCode(StatusCodes.Status201Created, Map(employee));
+    }
+
+    [HttpPut("{id:guid}")]
+    public async Task<IActionResult> Update(Guid id, EmployeeRequest request, CancellationToken token)
+    {
+        var code = request.EmployeeCode.Trim().ToUpperInvariant();
+        if (!Valid(request, code)) return BadRequest("Sicil numarası, ad soyad ve kart alanlarını kontrol edin.");
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        var employee = await db.Employees.SingleOrDefaultAsync(e => e.Id == id, token);
+        if (employee is null) return NotFound();
+        var branch = await db.Branches.SingleOrDefaultAsync(b => b.Id == request.BranchId, token);
+        if (branch is null) return BadRequest("Geçerli bir şube seçin.");
+        if (await db.Employees.AnyAsync(e => e.Id != id && e.EmployeeCode == code, token))
+            return Conflict("Sicil numarası kullanılıyor.");
+        Apply(employee, request, code, branch);
+        employee.UpdatedAtUtc = DateTime.UtcNow;
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Ok(Map(employee));
+    }
+
+    private static bool Valid(EmployeeRequest request, string code) =>
+        code.Length is > 0 and <= 30 && request.FullName.Trim().Length is > 0 and <= 150 &&
+        request.Department.Trim().Length <= 100 && request.Title.Trim().Length <= 100 && request.Phone.Trim().Length <= 30;
+
+    private static void Apply(Employee employee, EmployeeRequest request, string code, Branch branch)
+    {
+        employee.EmployeeCode = code;
+        employee.FullName = request.FullName.Trim();
+        employee.Branch = branch;
+        employee.Department = request.Department.Trim();
+        employee.Title = request.Title.Trim();
+        employee.Phone = request.Phone.Trim();
     }
 
     [HttpPatch("{id:guid}/status")]
