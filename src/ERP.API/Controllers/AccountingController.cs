@@ -853,7 +853,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 
         var rows = await query
             .OrderByDescending(x => x.TransactionDateUtc)
-            .Select(x => new BankTransactionDto(x.Id, x.BankAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc))
+            .Select(x => new BankTransactionDto(x.Id, x.BankAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsStatementMatch))
             .ToListAsync(cancellationToken);
 
         return Ok(rows);
@@ -916,11 +916,13 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteBankTransaction(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var tx = await dbContext.BankTransactions.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (tx is null)
         {
             return NotFound();
         }
+        if (tx.IsStatementMatch) return Conflict("Önce banka eşleştirmesini kaldırın.");
 
         var account = await dbContext.BankAccounts.FirstOrDefaultAsync(x => x.Id == tx.BankAccountId, cancellationToken);
         if (account is not null)
@@ -935,13 +937,38 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 
         tx.MarkAsDeleted();
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
+    }
+
+    [HttpGet("bank-transactions/{bankTransactionId:guid}/match-candidates")]
+    public async Task<IActionResult> GetBankMatchCandidates(Guid bankTransactionId, CancellationToken cancellationToken)
+    {
+        var tx = await dbContext.BankTransactions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == bankTransactionId, cancellationToken);
+        if (tx is null) return NotFound();
+        if (tx.FinanceMovementId.HasValue || tx.Type is not (BankTransactionType.Collection or BankTransactionType.Payment))
+            return Ok(Array.Empty<object>());
+        if (!await dbContext.BankAccounts.AnyAsync(x => x.Id == tx.BankAccountId && x.Currency == "TRY", cancellationToken))
+            return Ok(Array.Empty<object>());
+        var type = tx.Type == BankTransactionType.Collection ? FinanceMovementType.Collection : FinanceMovementType.Payment;
+        var candidates = await (
+            from movement in dbContext.FinanceMovements.AsNoTracking()
+            join cari in dbContext.CariAccounts on movement.CariAccountId equals cari.Id
+            where movement.Type == type && movement.Amount == tx.Amount &&
+                (!tx.CariAccountId.HasValue || tx.CariAccountId == movement.CariAccountId) &&
+                !dbContext.BankTransactions.Any(x => x.FinanceMovementId == movement.Id) &&
+                !dbContext.CashTransactions.Any(x => x.FinanceMovementId == movement.Id)
+            orderby movement.MovementDateUtc descending, movement.Id
+            select new { movement.Id, cariName = cari.Name, movement.MovementDateUtc, movement.ReferenceNo }
+        ).Take(50).ToListAsync(cancellationToken);
+        return Ok(candidates);
     }
 
     [HttpPost("bank-transactions/{bankTransactionId:guid}/match-finance-movement/{financeMovementId:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> MatchBankTransaction(Guid bankTransactionId, Guid financeMovementId, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var tx = await dbContext.BankTransactions.FirstOrDefaultAsync(x => x.Id == bankTransactionId, cancellationToken);
         if (tx is null)
         {
@@ -954,16 +981,40 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
             return NotFound("Finance movement not found.");
         }
 
-        if (Math.Abs(tx.Amount - movement.Amount) > Tolerance)
+        if (tx.FinanceMovementId == movement.Id) return NoContent();
+        if (tx.FinanceMovementId.HasValue) return Conflict("Banka işlemi zaten eşleştirilmiş.");
+        if (!await dbContext.BankAccounts.AnyAsync(x => x.Id == tx.BankAccountId && x.Currency == "TRY", cancellationToken))
+            return BadRequest("Cari hareketler TL banka hesaplarıyla eşleştirilebilir.");
+        if (tx.Amount != movement.Amount ||
+            (tx.CariAccountId.HasValue && tx.CariAccountId != movement.CariAccountId) ||
+            (tx.Type, movement.Type) is not ((BankTransactionType.Collection, FinanceMovementType.Collection) or
+                (BankTransactionType.Payment, FinanceMovementType.Payment)))
         {
-            return BadRequest("Amount mismatch between bank transaction and finance movement.");
+            return BadRequest("Tutar, yön ve varsa cari hesap eşleşmelidir.");
         }
+        if (await dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken) ||
+            await dbContext.CashTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken))
+            return Conflict("Cari hareket bir kasa veya banka işlemine bağlı.");
 
         tx.FinanceMovementId = movement.Id;
-        tx.CariAccountId ??= movement.CariAccountId;
-        tx.ReferenceNo ??= movement.ReferenceNo;
+        tx.IsStatementMatch = true;
         tx.UpdatedAtUtc = DateTime.UtcNow;
 
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return NoContent();
+    }
+
+    [HttpDelete("bank-transactions/{bankTransactionId:guid}/match-finance-movement")]
+    public async Task<IActionResult> UnmatchBankTransaction(Guid bankTransactionId, CancellationToken cancellationToken)
+    {
+        var tx = await dbContext.BankTransactions.SingleOrDefaultAsync(x => x.Id == bankTransactionId, cancellationToken);
+        if (tx is null) return NotFound();
+        if (!tx.FinanceMovementId.HasValue) return NoContent();
+        if (!tx.IsStatementMatch) return Conflict("Bu bağlantı tahsilat veya ödeme kaydının parçasıdır.");
+        tx.FinanceMovementId = null;
+        tx.IsStatementMatch = false;
+        tx.UpdatedAtUtc = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
         return NoContent();
     }

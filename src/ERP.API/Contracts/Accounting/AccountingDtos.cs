@@ -69,7 +69,8 @@ public sealed record BankTransactionDto(
     DateTime TransactionDateUtc,
     string? Description,
     string? ReferenceNo,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc,
+    bool IsStatementMatch = false);
 
 public sealed record CollectionPaymentResultDto(
     Guid FinanceMovementId,

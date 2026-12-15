@@ -6,16 +6,18 @@ using ERP.Application.Features.FinanceMovements.Commands.UpdateFinanceMovement;
 using ERP.Application.Features.FinanceMovements.Queries.GetFinanceMovementById;
 using ERP.Application.Features.FinanceMovements.Queries.GetFinanceMovements;
 using ERP.Domain.Constants;
+using ERP.Infrastructure.Persistence;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace ERP.API.Controllers;
 
 [ApiController]
 [Route("api/finance-movements")]
 [RequirePolicy("TierUserOrAdmin")]
-public sealed class FinanceMovementsController(IMediator mediator) : ControllerBase
+public sealed class FinanceMovementsController(IMediator mediator, ErpDbContext dbContext) : ControllerBase
 {
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<FinanceMovementDto>), StatusCodes.Status200OK)]
@@ -51,6 +53,8 @@ public sealed class FinanceMovementsController(IMediator mediator) : ControllerB
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateFinanceMovementRequest request, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        if (await HasStatementMatch(id, cancellationToken)) return Conflict("Önce banka eşleştirmesini kaldırın.");
         var command = new UpdateFinanceMovementCommand(
             id,
             request.CariAccountId,
@@ -60,6 +64,7 @@ public sealed class FinanceMovementsController(IMediator mediator) : ControllerB
             request.ReferenceNo);
 
         await mediator.Send(command, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -67,9 +72,15 @@ public sealed class FinanceMovementsController(IMediator mediator) : ControllerB
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        if (await HasStatementMatch(id, cancellationToken)) return Conflict("Önce banka eşleştirmesini kaldırın.");
         await mediator.Send(new DeleteFinanceMovementCommand(id), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
+
+    private Task<bool> HasStatementMatch(Guid id, CancellationToken token) =>
+        dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == id && x.IsStatementMatch, token);
 }
 
 

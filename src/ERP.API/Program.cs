@@ -340,6 +340,14 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                         WHERE ReturnId IS NOT NULL AND IsDeleted = 0 AND Status <> 5;
                     """);
             }
+            var missingStatementMatch = await dbContext.Database.SqlQueryRaw<int>(
+                """
+                SELECT COUNT(*) AS Value FROM sqlite_master
+                WHERE type = 'table' AND name = 'BankTransactions'
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('BankTransactions') WHERE name = 'IsStatementMatch')
+                """).SingleAsync();
+            if (missingStatementMatch > 0)
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE BankTransactions ADD COLUMN IsStatementMatch INTEGER NOT NULL DEFAULT 0");
             await transaction.CommitAsync();
             return;
         }

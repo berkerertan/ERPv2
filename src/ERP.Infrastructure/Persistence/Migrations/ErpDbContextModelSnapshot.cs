@@ -279,6 +279,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasColumnType("bit")
                         .HasDefaultValue(false);
 
+                    b.Property<bool>("IsStatementMatch")
+                        .HasColumnType("bit");
+
                     b.Property<string>("ReferenceNo")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");

@@ -8,6 +8,7 @@ public sealed class BankTransaction : TenantOwnedEntity
     public Guid BankAccountId { get; set; }
     public Guid? CariAccountId { get; set; }
     public Guid? FinanceMovementId { get; set; }
+    public bool IsStatementMatch { get; set; }
     public BankTransactionType Type { get; set; }
     public decimal Amount { get; set; }
     public DateTime TransactionDateUtc { get; set; } = DateTime.UtcNow;

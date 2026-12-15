@@ -10,6 +10,37 @@ namespace ERP.API.IntegrationTests;
 public sealed class BulkProductUpdateTests
 {
     [Fact]
+    public async Task BankStatementMatchIsUniqueAndCanBeUndone()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        async Task<Guid> Create(string path, object body)
+        {
+            using var response = await client.PostAsJsonAsync(path, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+
+        var buyer = await Create("/api/cari-accounts", new { code = "BANK-MATCH", name = "Mutabakat", type = 1, riskLimit = 0, maturityDays = 0 });
+        var finance = await Create("/api/finance-movements", new { cariAccountId = buyer, type = 1, amount = 100 });
+        var bank = await Create("/api/accounting/bank-accounts", new { bankName = "Test Bank", branchName = "Merkez", iban = "TR330006100519786457841326" });
+        var bankPath = $"/api/accounting/bank-accounts/{bank}/transactions";
+        var first = await Create(bankPath, new { type = 1, amount = 100 });
+        var other = await Create(bankPath, new { type = 1, amount = 100 });
+        string MatchPath(Guid id) => $"/api/accounting/bank-transactions/{id}/match-finance-movement";
+        using var candidates = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/bank-transactions/{first}/match-candidates"));
+        Assert.Contains(candidates.RootElement.EnumerateArray(), x => x.GetProperty("id").GetGuid() == finance);
+        (await client.PostAsync(MatchPath(first) + "/" + finance, null)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync(MatchPath(other) + "/" + finance, null)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/finance-movements/{finance}")).StatusCode);
+        (await client.DeleteAsync(MatchPath(first))).EnsureSuccessStatusCode();
+        (await client.PostAsync(MatchPath(other) + "/" + finance, null)).EnsureSuccessStatusCode();
+        var rows = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/bank-transactions?bankAccountId={bank}"));
+        Assert.Single(rows.RootElement.EnumerateArray(), x => x.GetProperty("isStatementMatch").GetBoolean());
+    }
+
+    [Fact]
     public async Task CountRetryKeepsStockMovementsPostedAfterTheOriginalCount()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
