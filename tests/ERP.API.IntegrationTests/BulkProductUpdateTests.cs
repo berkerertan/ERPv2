@@ -10,6 +10,33 @@ namespace ERP.API.IntegrationTests;
 public sealed class BulkProductUpdateTests
 {
     [Fact]
+    public async Task EmployeeCardsPersistAndStayWithinTheirTenant()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        using var other = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        var branchId = await CreateBranchAsync(client, await CreateCompanyAsync(client));
+        const string path = "/api/hr-assets/employees";
+        var request = new { employeeCode = "PRS-01", fullName = "Deneme Personeli", department = "Depo", title = "Operatör", phone = "", branchId };
+        using var create = await client.PostAsJsonAsync(path, request);
+        Assert.Equal(System.Net.HttpStatusCode.Created, create.StatusCode);
+        using var card = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
+        var id = card.RootElement.GetProperty("id").GetGuid();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, request)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await other.PostAsJsonAsync(path, request)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.PatchAsJsonAsync($"{path}/{id}/status", new { status = "Inactive" })).StatusCode);
+        (await client.PatchAsJsonAsync($"{path}/{id}/status", new { status = "OnLeave" })).EnsureSuccessStatusCode();
+        using var rows = JsonDocument.Parse(await client.GetStringAsync(path));
+        var persisted = Assert.Single(rows.RootElement.EnumerateArray());
+        Assert.Equal(branchId, persisted.GetProperty("branchId").GetGuid());
+        Assert.Equal("OnLeave", persisted.GetProperty("status").GetString());
+        using var isolated = JsonDocument.Parse(await other.GetStringAsync(path));
+        Assert.Empty(isolated.RootElement.EnumerateArray());
+    }
+
+    [Fact]
     public async Task FixedAssetDepreciationPersistsEachElapsedPeriodOnce()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

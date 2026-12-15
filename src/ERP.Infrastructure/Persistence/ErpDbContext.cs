@@ -40,6 +40,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
     public DbSet<ProductionWorkOrder> ProductionWorkOrders => Set<ProductionWorkOrder>();
     public DbSet<ProductionBatch> ProductionBatches => Set<ProductionBatch>();
     public DbSet<FixedAsset> FixedAssets => Set<FixedAsset>();
+    public DbSet<Employee> Employees => Set<Employee>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
     public DbSet<InventoryCountSession> InventoryCountSessions => Set<InventoryCountSession>();
     public DbSet<InventoryCountSessionItem> InventoryCountSessionItems => Set<InventoryCountSessionItem>();
@@ -496,6 +497,20 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasIndex(x => new { x.TenantAccountId, x.Code }).IsUnique();
             builder.HasOne(x => x.OutputProduct).WithMany().HasForeignKey(x => x.OutputProductId).OnDelete(DeleteBehavior.Restrict);
             builder.HasMany(x => x.Materials).WithOne().HasForeignKey(x => x.ProductionRecipeId);
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<Employee>(builder =>
+        {
+            builder.ToTable("Employees");
+            builder.Property(x => x.EmployeeCode).HasMaxLength(30);
+            builder.Property(x => x.FullName).HasMaxLength(150);
+            builder.Property(x => x.Department).HasMaxLength(100);
+            builder.Property(x => x.Title).HasMaxLength(100);
+            builder.Property(x => x.Phone).HasMaxLength(30);
+            builder.Property(x => x.Status).HasMaxLength(10);
+            builder.HasIndex(x => new { x.TenantAccountId, x.EmployeeCode }).IsUnique();
+            builder.HasOne(x => x.Branch).WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
             ConfigureTenantEntity(builder);
         });
 
