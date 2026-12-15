@@ -14,3 +14,9 @@ public sealed class ProductionWorkOrder : TenantOwnedEntity
     public string? Notes { get; set; }
     public string Status { get; set; } = "Planned";
 }
+
+public sealed class ProductionBatch : TenantOwnedEntity
+{
+    public Guid WorkOrderId { get; set; }
+    public decimal Quantity { get; set; }
+}

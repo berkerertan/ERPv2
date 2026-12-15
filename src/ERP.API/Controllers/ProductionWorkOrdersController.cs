@@ -15,13 +15,15 @@ namespace ERP.API.Controllers;
 public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMovementRepository stock) : ControllerBase
 {
     public sealed record WorkOrderRequest(Guid BomId, Guid WarehouseId, decimal PlannedQty, string AssignedTo, DateOnly PlannedDate, string? Notes);
-    public sealed record StatusRequest(string Status);
+    public sealed record StatusRequest(string Status, decimal? Quantity = null, Guid? RequestId = null);
 
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken token)
     {
         var orders = await Details().AsNoTracking().OrderByDescending(o => o.CreatedAtUtc).ToListAsync(token);
-        return Ok(orders.Select(Map));
+        var batches = await db.ProductionBatches.AsNoTracking().Select(b => new { b.WorkOrderId, b.Quantity }).ToListAsync(token);
+        var completed = batches.ToLookup(b => b.WorkOrderId);
+        return Ok(orders.Select(o => Map(o, completed[o.Id].Sum(b => b.Quantity))));
     }
 
     [HttpPost]
@@ -53,13 +55,31 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var order = await Details().SingleOrDefaultAsync(o => o.Id == id, token);
         if (order is null) return NotFound();
-        if (order.Status == request.Status) return Ok(Map(order));
+        var batches = await db.ProductionBatches.Where(b => b.WorkOrderId == id).ToListAsync(token);
+        var completed = batches.Sum(b => b.Quantity);
+        if (request.Quantity.HasValue != request.RequestId.HasValue ||
+            (request.Quantity.HasValue && (request.Status != "Completed" || request.RequestId == Guid.Empty ||
+                request.Quantity <= 0 || decimal.Round(request.Quantity.Value, 3) != request.Quantity)))
+            return BadRequest("Parti miktarı ve işlem kimliği geçersiz.");
+        if (request.RequestId.HasValue)
+        {
+            var prior = await db.ProductionBatches.SingleOrDefaultAsync(b => b.Id == request.RequestId.Value, token);
+            if (prior is not null)
+                return prior.WorkOrderId == id && prior.Quantity == request.Quantity
+                    ? Ok(Map(order, completed))
+                    : Conflict("İşlem kimliği başka bir üretim kaydıyla kullanılmış.");
+        }
+        if (order.Status == request.Status && !request.Quantity.HasValue) return Ok(Map(order, completed));
         if ((order.Status, request.Status) is not (("Planned", "InProgress" or "Cancelled") or
             ("InProgress", "QualityCheck" or "Cancelled") or ("QualityCheck", "Completed" or "Cancelled")))
             return Conflict("İş emri bu duruma geçirilemez.");
 
         if (request.Status == "Completed")
         {
+            var batchQuantity = request.Quantity ?? order.PlannedQty - completed;
+            var cumulativeQuantity = completed + batchQuantity;
+            if (batchQuantity <= 0 || cumulativeQuantity > order.PlannedQty)
+                return Conflict("Parti miktarı kalan üretim miktarını aşıyor.");
             var materialIds = order.Recipe.Materials.Select(m => m.ProductId).ToArray();
             if (materialIds.Length == 0 || await db.Products.CountAsync(p => p.IsActive && materialIds.Contains(p.Id), token) != materialIds.Length ||
                 !order.Recipe.OutputProduct.IsActive)
@@ -69,23 +89,26 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
             decimal totalCost = 0;
             foreach (var material in order.Recipe.Materials)
             {
-                var quantity = RequiredQuantity(material, order.PlannedQty);
+                var quantity = RequiredQuantity(material, cumulativeQuantity) - RequiredQuantity(material, completed);
                 if (quantity > 999999999999999.999m) return BadRequest("Hammadde miktarı stok sınırını aşıyor.");
+                if (quantity == 0) continue;
                 if (await stock.GetCurrentQuantityAsync(order.WarehouseId, material.ProductId, token) < quantity)
                     return Conflict($"Yetersiz hammadde stoğu ({material.ProductId}).");
                 totalCost += quantity * material.UnitCost;
                 movements.Add(Movement(order, material.ProductId, quantity, material.UnitCost, StockMovementType.Out, StockMovementReason.ProductionConsumption));
             }
-            var unitCost = decimal.Round(totalCost / order.PlannedQty, 2);
+            var unitCost = decimal.Round(totalCost / batchQuantity, 2);
             if (unitCost > 9999999999999999.99m) return BadRequest("Mamul birim maliyeti stok sınırını aşıyor.");
-            movements.Add(Movement(order, order.Recipe.OutputProductId, order.PlannedQty, unitCost, StockMovementType.In, StockMovementReason.ProductionReceipt));
+            movements.Add(Movement(order, order.Recipe.OutputProductId, batchQuantity, unitCost, StockMovementType.In, StockMovementReason.ProductionReceipt));
             db.StockMovements.AddRange(movements);
+            db.ProductionBatches.Add(new ProductionBatch { Id = request.RequestId ?? Guid.NewGuid(), WorkOrderId = id, Quantity = batchQuantity });
+            completed = cumulativeQuantity;
         }
-        order.Status = request.Status;
+        if (request.Status != "Completed" || completed == order.PlannedQty) order.Status = request.Status;
         order.UpdatedAtUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
-        return Ok(Map(order));
+        return Ok(Map(order, completed));
     }
 
     private IQueryable<ProductionWorkOrder> Details() => db.ProductionWorkOrders
@@ -104,11 +127,11 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
         Type = type, Reason = reason, ReferenceNo = OrderNo(order), MovementDateUtc = DateTime.UtcNow
     };
 
-    private static object Map(ProductionWorkOrder order) => new
+    private static object Map(ProductionWorkOrder order, decimal completedQuantity = 0m) => new
     {
         order.Id, orderNo = OrderNo(order), bomId = order.RecipeId, bomCode = order.Recipe.Code,
         productName = order.Recipe.OutputProduct.Name, order.PlannedQty,
-        completedQty = order.Status == "Completed" ? order.PlannedQty : 0m,
+        completedQty = order.Status == "Completed" ? order.PlannedQty : completedQuantity,
         unit = order.Recipe.OutputProduct.Unit, warehouseName = order.Warehouse.Name,
         order.AssignedTo, order.PlannedDate, order.Status, order.Notes,
         estimatedTotalCost = decimal.Round(order.Recipe.Materials.Sum(m => RequiredQuantity(m, order.PlannedQty) * m.UnitCost), 2)

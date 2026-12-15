@@ -45,7 +45,17 @@ public sealed class BulkProductUpdateTests
         {
             warehouseId, items = new[] { new { productId = materialId, quantityDelta = 10, unitPrice = 5 } }
         })).EnsureSuccessStatusCode();
-        (await SetStatus("Completed")).EnsureSuccessStatusCode();
+        var batchId = Guid.NewGuid();
+        Task<HttpResponseMessage> PostBatch(Guid requestId, decimal quantity) =>
+            client.PatchAsJsonAsync(statusPath, new { status = "Completed", quantity, requestId });
+        using var partial = await PostBatch(batchId, 1);
+        partial.EnsureSuccessStatusCode();
+        using var partialDoc = JsonDocument.Parse(await partial.Content.ReadAsStringAsync());
+        Assert.Equal(1, partialDoc.RootElement.GetProperty("completedQty").GetDecimal());
+        Assert.Equal("QualityCheck", partialDoc.RootElement.GetProperty("status").GetString());
+        (await PostBatch(batchId, 1)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await PostBatch(Guid.NewGuid(), 3)).StatusCode);
+        (await PostBatch(Guid.NewGuid(), 2)).EnsureSuccessStatusCode();
         (await SetStatus("Completed")).EnsureSuccessStatusCode();
         using var balances = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
         decimal Balance(Guid product) => balances.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == product)

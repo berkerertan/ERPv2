@@ -370,6 +370,12 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     PlannedQty TEXT NOT NULL, AssignedTo TEXT NOT NULL, PlannedDate TEXT NOT NULL, Notes TEXT, Status TEXT NOT NULL,
                     CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
                 );
+                CREATE TABLE IF NOT EXISTS ProductionBatches (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    WorkOrderId TEXT NOT NULL REFERENCES ProductionWorkOrders(Id), Quantity TEXT NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE INDEX IF NOT EXISTS IX_ProductionBatches_WorkOrderId ON ProductionBatches(WorkOrderId);
                 """);
             await transaction.CommitAsync();
             return;
