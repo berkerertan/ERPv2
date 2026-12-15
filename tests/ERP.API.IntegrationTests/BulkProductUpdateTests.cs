@@ -10,6 +10,30 @@ namespace ERP.API.IntegrationTests;
 public sealed class BulkProductUpdateTests
 {
     [Fact]
+    public async Task PayrollPermissionIsExplicitAndRevokedWithoutRelogin()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var admin = factory.CreateClient();
+        using var tenantUser = factory.CreateClient();
+        using var other = factory.CreateClient();
+        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(admin, "platform.admin", "Test123!"));
+        tenantUser.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(tenantUser, "demo", "Test123!"));
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        using var user = JsonDocument.Parse(await tenantUser.GetStringAsync("/api/auth/me"));
+        var userId = user.RootElement.GetProperty("userId").GetGuid();
+        var permission = $"/api/platform-admin/users/{userId}/payroll-permission";
+        const string access = "/api/payroll/access";
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await tenantUser.GetAsync(access)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await tenantUser.PutAsJsonAsync(permission, new { enabled = true })).StatusCode);
+        (await admin.PutAsJsonAsync(permission, new { enabled = true })).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, (await tenantUser.GetAsync(access)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await admin.GetAsync(access)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await other.GetAsync(access)).StatusCode);
+        (await admin.PutAsJsonAsync(permission, new { enabled = false })).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await tenantUser.GetAsync(access)).StatusCode);
+    }
+
+    [Fact]
     public async Task EmployeeCardsPersistAndStayWithinTheirTenant()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

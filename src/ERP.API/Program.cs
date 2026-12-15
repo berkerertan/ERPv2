@@ -434,6 +434,10 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_EmployeeLeaveEntries_EmployeeId_GrantYear
                     ON EmployeeLeaveEntries(EmployeeId, GrantYear) WHERE GrantYear IS NOT NULL;
                 """);
+            var payrollPermissionColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('Users') WHERE name = 'CanManagePayroll'").SingleAsync();
+            if (payrollPermissionColumn == 0)
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN CanManagePayroll INTEGER NOT NULL DEFAULT 0");
             await transaction.CommitAsync();
             return;
         }

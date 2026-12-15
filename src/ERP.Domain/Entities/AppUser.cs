@@ -14,6 +14,7 @@ public sealed class AppUser : BaseEntity
     public DateTime? EmailVerificationTokenExpiresAtUtc { get; set; }
     public string PasswordHash { get; set; } = string.Empty;
     public string Role { get; set; } = AppRoles.Tier1;
+    public bool CanManagePayroll { get; set; }
     public string? RefreshToken { get; set; }
     public DateTime? RefreshTokenExpiresAtUtc { get; set; }
 

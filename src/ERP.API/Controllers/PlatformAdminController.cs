@@ -470,7 +470,23 @@ public sealed class PlatformAdminController(
             lastLoginAtUtc,
             tenant?.Plan,
             tenant?.SubscriptionStatus,
-            recentActivities));
+            recentActivities,
+            user.CanManagePayroll));
+    }
+
+    public sealed record PayrollPermissionRequest(bool Enabled);
+
+    [HttpPut("users/{userId:guid}/payroll-permission")]
+    public async Task<IActionResult> SetPayrollPermission(Guid userId, PayrollPermissionRequest request, CancellationToken token)
+    {
+        var user = await dbContext.Users.SingleOrDefaultAsync(u => u.Id == userId && u.TenantAccountId != null, token);
+        if (user is null) return NotFound();
+        user.CanManagePayroll = request.Enabled;
+        user.UpdatedAtUtc = DateTime.UtcNow;
+        await dbContext.SaveChangesAsync(token);
+        HttpContext.Features.Set(new ActivityLoggingMiddleware.OperationSummary(
+            request.Enabled ? "Firma kullanıcısına bordro yetkisi verildi." : "Firma kullanıcısının bordro yetkisi kaldırıldı."));
+        return NoContent();
     }
 
     [HttpPost("users/{userId:guid}/toggle-active")]

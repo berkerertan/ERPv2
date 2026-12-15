@@ -108,7 +108,8 @@ public sealed record AdminUserDetailDto(
     DateTime? LastLoginAtUtc,
     SubscriptionPlan? SubscriptionPlan,
     SubscriptionStatus? SubscriptionStatus,
-    IReadOnlyList<AdminActivityLogDto> RecentActivities);
+    IReadOnlyList<AdminActivityLogDto> RecentActivities,
+    bool CanManagePayroll = false);
 
 public sealed record AdminSystemHealthOverviewDto(
     string Status,
