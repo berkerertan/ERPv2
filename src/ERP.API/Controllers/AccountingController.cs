@@ -297,6 +297,8 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         {
             return BadRequest("Only draft journal entries can be updated.");
         }
+        if (await dbContext.Set<FixedAssetDepreciation>().AnyAsync(p => p.JournalEntryId == id, cancellationToken))
+            return Conflict("Amortisman fişinin hesaplarını değiştirmek için taslağı silip yeniden oluşturun.");
 
         var validate = await ValidateJournalLinesAsync(request.Lines, cancellationToken);
         if (!validate.IsValid)
@@ -447,6 +449,8 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
             return BadRequest("Only draft journal entries can be deleted.");
         }
 
+        var depreciation = await dbContext.Set<FixedAssetDepreciation>().SingleOrDefaultAsync(p => p.JournalEntryId == id, cancellationToken);
+        if (depreciation is not null) depreciation.JournalEntryId = null;
         entry.MarkAsDeleted();
         foreach (var line in entry.Lines)
         {

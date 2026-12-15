@@ -395,6 +395,15 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_FixedAssetDepreciations_FixedAssetId_Period ON FixedAssetDepreciations(FixedAssetId, Period);
                 """);
+            var fixedAssetJournalColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('FixedAssetDepreciations') WHERE name = 'JournalEntryId'").SingleAsync();
+            if (fixedAssetJournalColumn == 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE FixedAssetDepreciations ADD COLUMN JournalEntryId TEXT NULL REFERENCES JournalEntries(Id) ON DELETE RESTRICT;
+                    CREATE INDEX IX_FixedAssetDepreciations_JournalEntryId ON FixedAssetDepreciations(JournalEntryId);
+                    """);
+            }
             await transaction.CommitAsync();
             return;
         }

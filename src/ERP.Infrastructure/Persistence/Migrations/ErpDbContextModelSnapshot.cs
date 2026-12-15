@@ -1038,6 +1038,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasColumnType("bit")
                         .HasDefaultValue(false);
 
+                    b.Property<Guid?>("JournalEntryId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int>("Period")
                         .HasColumnType("int");
 
@@ -1048,6 +1051,8 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasColumnType("datetime2");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("JournalEntryId");
 
                     b.HasIndex("TenantAccountId");
 
@@ -4061,6 +4066,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasForeignKey("FixedAssetId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("ERP.Domain.Entities.JournalEntry", null)
+                        .WithMany()
+                        .HasForeignKey("JournalEntryId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("ERP.Domain.Entities.TenantAccount", null)
                         .WithMany()

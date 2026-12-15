@@ -515,6 +515,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.ToTable("FixedAssetDepreciations");
             builder.Property(x => x.Amount).HasPrecision(18, 2);
             builder.HasIndex(x => new { x.FixedAssetId, x.Period }).IsUnique();
+            builder.HasOne<JournalEntry>().WithMany().HasForeignKey(x => x.JournalEntryId).OnDelete(DeleteBehavior.Restrict);
             ConfigureTenantEntity(builder);
         });
 

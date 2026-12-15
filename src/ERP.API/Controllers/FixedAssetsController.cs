@@ -15,6 +15,7 @@ public sealed class FixedAssetsController(ErpDbContext db) : ControllerBase
     public sealed record AssetRequest(string Name, string Category, DateOnly PurchaseDate,
         decimal PurchaseCost, int UsefulLifeYears, string Method, string Location);
     public sealed record DepreciationRequest(int Period);
+    public sealed record JournalRequest(Guid ExpenseAccountId, Guid AccumulatedAccountId);
 
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken token)
@@ -66,6 +67,49 @@ public sealed class FixedAssetsController(ErpDbContext db) : ControllerBase
         return Ok(Map(asset));
     }
 
+    [HttpPost("{id:guid}/depreciations/{period:int}/journal")]
+    public async Task<IActionResult> CreateDepreciationJournal(Guid id, int period, JournalRequest request, CancellationToken token)
+    {
+        if (request.ExpenseAccountId == request.AccumulatedAccountId)
+            return BadRequest("Borç ve alacak için farklı hesaplar seçin.");
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        var asset = await db.FixedAssets.Include(a => a.Depreciations).SingleOrDefaultAsync(a => a.Id == id, token);
+        var depreciation = asset?.Depreciations.SingleOrDefault(p => p.Period == period);
+        if (asset is null || depreciation is null) return NotFound();
+        if (depreciation.Amount <= 0) return Conflict("Sıfır tutarlı dönem için fiş oluşturulamaz.");
+        if (depreciation.JournalEntryId.HasValue)
+        {
+            var linked = await db.JournalEntries.Include(j => j.Lines).SingleOrDefaultAsync(j => j.Id == depreciation.JournalEntryId.Value, token);
+            if (linked is not null)
+            {
+                if (linked.Lines.Any(l => l.ChartOfAccountId == request.ExpenseAccountId && l.Debit == depreciation.Amount) &&
+                    linked.Lines.Any(l => l.ChartOfAccountId == request.AccumulatedAccountId && l.Credit == depreciation.Amount))
+                    return Ok(linked.Id);
+                return Conflict("Dönem için başka hesaplarla fiş kaydedilmiş.");
+            }
+        }
+        if (await db.ChartOfAccounts.CountAsync(a => a.IsActive &&
+            (a.Id == request.ExpenseAccountId || a.Id == request.AccumulatedAccountId), token) != 2)
+            return BadRequest("Hesap planından iki aktif hesap seçin.");
+
+        var entry = new JournalEntry
+        {
+            VoucherNo = $"AMR-{depreciation.Id:N}"[..30],
+            EntryDateUtc = asset.PurchaseDate.AddYears(period).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+            Description = $"{asset.Name} · {period}. dönem amortismanı",
+            Lines =
+            [
+                new JournalEntryLine { ChartOfAccountId = request.ExpenseAccountId, Debit = depreciation.Amount },
+                new JournalEntryLine { ChartOfAccountId = request.AccumulatedAccountId, Credit = depreciation.Amount }
+            ]
+        };
+        db.JournalEntries.Add(entry);
+        depreciation.JournalEntryId = entry.Id;
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Ok(entry.Id);
+    }
+
     private static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow);
 
     private static int? NextPeriod(FixedAsset asset)
@@ -80,6 +124,6 @@ public sealed class FixedAssetsController(ErpDbContext db) : ControllerBase
         asset.Id, assetNo = $"SK-{asset.Id:N}", asset.Name, asset.Category, asset.PurchaseDate, asset.PurchaseCost,
         asset.UsefulLifeYears, asset.Method, accumulatedDepreciation = asset.Depreciations.Sum(p => p.Amount),
         asset.Location, status = "Active", nextDepreciationPeriod = NextPeriod(asset),
-        depreciationHistory = asset.Depreciations.OrderBy(p => p.Period).Select(p => new { p.Period, p.Amount, p.CreatedAtUtc })
+        depreciationHistory = asset.Depreciations.OrderBy(p => p.Period).Select(p => new { p.Period, p.Amount, p.CreatedAtUtc, p.JournalEntryId })
     };
 }

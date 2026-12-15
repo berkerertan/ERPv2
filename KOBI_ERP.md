@@ -10,7 +10,7 @@ Bir toptancı veya perakendeci eski cari kartlarını taşıyabilmeli, teklifi s
 | Finans | Cari risk, tahsilat planı, çek/senet, kasa, banka, hesap planı ve yevmiye | Kayıtlı TL banka satırı uygun cari tahsilat veya ödemeyle eşleştirilebilir. Kullanıcı eşleştirmeyi kaldırabilir ve hesap bazında açık tahsilat ve ödemeleri görebilir. Banka ekstresi, standart CSV biçiminde referansla tekrar kontrolü yapılarak toplu aktarılabilir. Bankaya özgü biçimler açık. |
 | e-Belge | Ticari fatura ve irsaliye modelleri mevcut. Gönderim uç noktası entegratör yokken 503 döndürür ve taslağı korur. | Entegratör test ortamında gönderim, durum sorgusu, ret ve tekrar denemeyi belge bazında doğrulamak |
 | Üretim ve maliyet | Mamul ve hammadde stok kartlarına bağlı reçeteler, depo bazında iş emri ve kısmi üretim | Her parti hammadde sarfı, fire ve mamul girişini birlikte kaydeder. Hammaddeye fiilî fire girilebilir. |
-| Personel ve sabit kıymet | Firma demirbaş kartları ve alış yıldönümüne göre kaydedilen iç takip amortisman dönemleri | Personel modülü ve amortisman dönemlerini muhasebe fişiyle uzlaştırma açık. |
+| Personel ve sabit kıymet | Firma demirbaş kartları, alış yıldönümüne göre iç takip amortismanı ve döneme bağlı dengeli muhasebe fişi taslağı | Personel modülü ve dönem sonu mutabakat raporu açık. |
 
 İlk öncelik veri taşıma ve günlük ticaret akışlarının doğrulanmasıdır. İkinci öncelik depo sürekliliği, banka mutabakatı ve e-belgedir. Üretim, personel ve sabit kıymetler sektör bazında ele alınmalıdır. Yukarıdaki kabul ölçütleri açık işleri de içerir.
 

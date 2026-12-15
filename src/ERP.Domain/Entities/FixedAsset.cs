@@ -19,4 +19,5 @@ public sealed class FixedAssetDepreciation : TenantOwnedEntity
     public Guid FixedAssetId { get; set; }
     public int Period { get; set; }
     public decimal Amount { get; set; }
+    public Guid? JournalEntryId { get; set; }
 }

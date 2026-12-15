@@ -34,6 +34,28 @@ public sealed class BulkProductUpdateTests
         var asset = Assert.Single(cards.RootElement.EnumerateArray());
         Assert.Equal(66.66m, asset.GetProperty("accumulatedDepreciation").GetDecimal());
         Assert.Equal(2, asset.GetProperty("depreciationHistory").GetArrayLength());
+        async Task<Guid> Account(string code, int type)
+        {
+            using var response = await client.PostAsJsonAsync("/api/accounting/chart-of-accounts", new { code, name = code, type });
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var expenseAccountId = await Account("770.99", 5);
+        var accumulatedAccountId = await Account("257.99", 1);
+        var journalPath = $"{path}/{id}/depreciations/1/journal";
+        async Task<Guid> CreateJournal()
+        {
+            using var response = await client.PostAsJsonAsync(journalPath, new { expenseAccountId, accumulatedAccountId });
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var journalId = await CreateJournal();
+        Assert.Equal(journalId, await CreateJournal());
+        using var journal = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/journal-entries/{journalId}"));
+        var lines = journal.RootElement.GetProperty("lines").EnumerateArray().ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Equal(33.33m, lines.Sum(l => l.GetProperty("debit").GetDecimal()));
+        Assert.Equal(33.33m, lines.Sum(l => l.GetProperty("credit").GetDecimal()));
     }
 
     [Fact]
