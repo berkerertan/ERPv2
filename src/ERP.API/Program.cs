@@ -438,6 +438,15 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 "SELECT COUNT(*) AS Value FROM pragma_table_info('Users') WHERE name = 'CanManagePayroll'").SingleAsync();
             if (payrollPermissionColumn == 0)
                 await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE Users ADD COLUMN CanManagePayroll INTEGER NOT NULL DEFAULT 0");
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS PayrollRecords (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    EmployeeId TEXT NOT NULL REFERENCES Employees(Id), Period TEXT NOT NULL,
+                    GrossAmount TEXT NOT NULL, Deductions TEXT NOT NULL, CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_PayrollRecords_EmployeeId_Period ON PayrollRecords(EmployeeId, Period);
+                """);
             await transaction.CommitAsync();
             return;
         }

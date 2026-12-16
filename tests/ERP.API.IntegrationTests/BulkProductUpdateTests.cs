@@ -27,10 +27,29 @@ public sealed class BulkProductUpdateTests
         Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await tenantUser.PutAsJsonAsync(permission, new { enabled = true })).StatusCode);
         (await admin.PutAsJsonAsync(permission, new { enabled = true })).EnsureSuccessStatusCode();
         Assert.Equal(System.Net.HttpStatusCode.NoContent, (await tenantUser.GetAsync(access)).StatusCode);
-        Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await admin.GetAsync(access)).StatusCode);
+        var branchId = await CreateBranchAsync(tenantUser, await CreateCompanyAsync(tenantUser));
+        using var employee = await tenantUser.PostAsJsonAsync("/api/hr-assets/employees",
+            new { employeeCode = "PAY-01", fullName = "Bordro Testi", department = "", title = "", phone = "", branchId });
+        employee.EnsureSuccessStatusCode();
+        using var card = JsonDocument.Parse(await employee.Content.ReadAsStringAsync());
+        var payroll = $"/api/payroll/employees/{card.RootElement.GetProperty("id").GetGuid()}";
+        var amounts = new { period = "2026-12-01", grossAmount = 1000m, deductions = 250m };
+        (await tenantUser.PutAsJsonAsync(payroll, amounts)).EnsureSuccessStatusCode();
+        (await tenantUser.PutAsJsonAsync(payroll, amounts)).EnsureSuccessStatusCode();
+        using var listed = await tenantUser.GetAsync(payroll);
+        listed.EnsureSuccessStatusCode();
+        Assert.True(listed.Headers.CacheControl?.NoStore);
+        using var records = JsonDocument.Parse(await listed.Content.ReadAsStringAsync());
+        Assert.Equal(750m, Assert.Single(records.RootElement.EnumerateArray()).GetProperty("netAmount").GetDecimal());
+        using var otherUser = JsonDocument.Parse(await other.GetStringAsync("/api/auth/me"));
+        var otherPermission = $"/api/platform-admin/users/{otherUser.RootElement.GetProperty("userId").GetGuid()}/payroll-permission";
         Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await other.GetAsync(access)).StatusCode);
+        (await admin.PutAsJsonAsync(otherPermission, new { enabled = true })).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.GetAsync(payroll)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await admin.GetAsync(access)).StatusCode);
         (await admin.PutAsJsonAsync(permission, new { enabled = false })).EnsureSuccessStatusCode();
         Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await tenantUser.GetAsync(access)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, (await tenantUser.GetAsync(payroll)).StatusCode);
     }
 
     [Fact]
