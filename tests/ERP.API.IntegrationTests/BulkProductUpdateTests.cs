@@ -643,6 +643,13 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(0.5m, alert.GetProperty("missingQuantity").GetDecimal());
         using var otherAlerts = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/critical-alerts?warehouseId={warehouseId}"));
         Assert.Empty(otherAlerts.RootElement.EnumerateArray());
+        var newProduct = await CreateProductAsync(client, "ZERO-STOCK", "Stok girişi bekleyen ürün", warehouseId);
+        await CreateProductAsync(client, "INACTIVE-STOCK", "Pasif ürün", warehouseId, isActive: false);
+        using var emptyStockAlerts = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/critical-alerts?warehouseId={warehouseId}"));
+        var zeroStock = Assert.Single(emptyStockAlerts.RootElement.EnumerateArray());
+        Assert.Equal(newProduct, zeroStock.GetProperty("productId").GetGuid());
+        Assert.Equal(0m, zeroStock.GetProperty("currentQuantity").GetDecimal());
+        Assert.Equal(1m, zeroStock.GetProperty("missingQuantity").GetDecimal());
     }
 
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)
@@ -691,12 +698,15 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         return await DeserializeGuidAsync(response);
     }
 
-    private static async Task<Guid> CreateProductAsync(HttpClient client, string code, string name)
+    private static async Task<Guid> CreateProductAsync(HttpClient client, string code, string name,
+        Guid? defaultWarehouseId = null, bool isActive = true)
     {
         var response = await client.PostAsJsonAsync("/api/products", new
         {
             code,
             name,
+            defaultWarehouseId,
+            isActive,
             unit = "EA",
             category = "Bulk",
             barcodeEan13 = (string?)null,

@@ -12,16 +12,21 @@ public sealed class GetCriticalStockAlertsQueryHandler(
     public async Task<IReadOnlyList<CriticalStockAlertDto>> Handle(GetCriticalStockAlertsQuery request, CancellationToken cancellationToken)
     {
         var balances = await stockMovementRepository.GetBalancesAsync(request.WarehouseId, cancellationToken);
-        if (balances.Count == 0) return [];
         var warehouses = await warehouseRepository.GetAllAsync(cancellationToken);
         var products = await productRepository.GetAllAsync(cancellationToken);
 
         var warehouseMap = warehouses.ToDictionary(x => x.Id, x => x.Code);
-        var productMap = products.ToDictionary(x => x.Id);
+        var productMap = products.Where(p => p.IsActive && p.CriticalStockLevel > 0).ToDictionary(p => p.Id);
+        var recordedBalances = balances.Select(row => (row.WarehouseId, row.ProductId)).ToHashSet();
+        var emptyDefaultBalances = productMap.Values
+            .Where(p => p.DefaultWarehouseId.HasValue &&
+                (!request.WarehouseId.HasValue || request.WarehouseId == p.DefaultWarehouseId) &&
+                warehouseMap.ContainsKey(p.DefaultWarehouseId.Value) &&
+                !recordedBalances.Contains((p.DefaultWarehouseId.Value, p.Id)))
+            .Select(p => new WarehouseProductBalance(p.DefaultWarehouseId!.Value, p.Id, 0m));
 
-        var alerts = balances
+        var alerts = balances.Concat(emptyDefaultBalances)
             .Where(x => productMap.TryGetValue(x.ProductId, out var product)
-                && product.CriticalStockLevel > 0
                 && x.Quantity <= product.CriticalStockLevel)
             .Select(x =>
             {
