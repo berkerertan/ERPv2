@@ -3,8 +3,11 @@ using ERP.Application.Features.StockMovements.Queries.GetStockMovements;
 
 namespace ERP.Application.Abstractions.Persistence;
 
+public sealed record WarehouseProductBalance(Guid WarehouseId, Guid ProductId, decimal Quantity);
+
 public interface IStockMovementRepository : IRepository<StockMovement>
 {
+    Task<IReadOnlyList<WarehouseProductBalance>> GetBalancesAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<StockMovementDto>> SearchAsync(GetStockMovementsQuery request, CancellationToken cancellationToken);
     Task<decimal> GetCurrentQuantityAsync(Guid warehouseId, Guid productId, CancellationToken cancellationToken = default);
     Task<Dictionary<Guid, decimal>> GetLatePostedQuantitiesAsync(Guid warehouseId, Guid[] productIds,

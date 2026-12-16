@@ -1,5 +1,4 @@
 using ERP.Application.Abstractions.Persistence;
-using ERP.Domain.Enums;
 using MediatR;
 
 namespace ERP.Application.Features.StockMovements.Queries.GetStockBalances;
@@ -12,28 +11,27 @@ public sealed class GetStockBalancesQueryHandler(
 {
     public async Task<IReadOnlyList<StockReportItemDto>> Handle(GetStockBalancesQuery request, CancellationToken cancellationToken)
     {
-        var movements = await stockMovementRepository.GetAllAsync(cancellationToken);
+        var balances = await stockMovementRepository.GetBalancesAsync(cancellationToken);
         var warehouses = (await warehouseRepository.GetAllAsync(cancellationToken)).ToDictionary(x => x.Id);
         var products = (await productRepository.GetAllAsync(cancellationToken)).ToDictionary(x => x.Id);
 
-        return movements
-            .GroupBy(x => new { x.WarehouseId, x.ProductId })
-            .Select(group =>
+        return balances
+            .Select(row =>
             {
-                var balance = group.Sum(x => x.Type == StockMovementType.In ? x.Quantity : -x.Quantity);
+                var balance = row.Quantity;
 
-                var product = products.TryGetValue(group.Key.ProductId, out var p)
+                var product = products.TryGetValue(row.ProductId, out var p)
                     ? p
                     : null;
 
-                var warehouse = warehouses.TryGetValue(group.Key.WarehouseId, out var w)
+                var warehouse = warehouses.TryGetValue(row.WarehouseId, out var w)
                     ? w
                     : null;
 
                 var unitPrice = product?.DefaultSalePrice ?? 0m;
 
                 return new StockReportItemDto(
-                    group.Key.ProductId,
+                    row.ProductId,
                     product?.Name ?? "UNKNOWN",
                     product?.BarcodeEan13 ?? string.Empty,
                     warehouse?.Name ?? "UNKNOWN",

@@ -52,20 +52,35 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
             Assert.Equal(50, page?.Length);
             return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         }
-        for (var warmup = 0; warmup < concurrency; warmup++) await ReadPage();
-        var concurrentClients = Enumerable.Range(0, concurrency).Select(async _ =>
+        async Task<double> ReadBalances()
         {
-            var samples = new double[requestsPerClient];
-            for (var index = 0; index < samples.Length; index++) samples[index] = await ReadPage();
-            return samples;
-        });
-        var elapsed = (await Task.WhenAll(concurrentClients)).SelectMany(samples => samples).Order().ToArray();
-        double Percentile(double percentile) => elapsed[(int)Math.Ceiling(elapsed.Length * percentile) - 1];
-        output.WriteLine(FormattableString.Invariant(
-            $"SQL Server LocalDB | Rows={rowCount} | Concurrency={concurrency} | Requests={elapsed.Length} | p50={Percentile(0.50):F1} ms | p95={Percentile(0.95):F1} ms | max={elapsed[^1]:F1} ms"));
+            var started = Stopwatch.GetTimestamp();
+            var balances = await client.GetFromJsonAsync<StockBalanceSample[]>("/api/stock-movements/balances");
+            Assert.Equal(rowCount, balances!.Single(row => row.ProductId == productId).Balance);
+            return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
+
+        async Task Measure(string endpoint, Func<Task<double>> read)
+        {
+            for (var warmup = 0; warmup < concurrency; warmup++) await read();
+            var concurrentClients = Enumerable.Range(0, concurrency).Select(async _ =>
+            {
+                var samples = new double[requestsPerClient];
+                for (var index = 0; index < samples.Length; index++) samples[index] = await read();
+                return samples;
+            });
+            var elapsed = (await Task.WhenAll(concurrentClients)).SelectMany(samples => samples).Order().ToArray();
+            double Percentile(double percentile) => elapsed[(int)Math.Ceiling(elapsed.Length * percentile) - 1];
+            output.WriteLine(FormattableString.Invariant(
+                $"SQL Server LocalDB | Endpoint={endpoint} | Rows={rowCount} | Concurrency={concurrency} | Requests={elapsed.Length} | p50={Percentile(0.50):F1} ms | p95={Percentile(0.95):F1} ms | max={elapsed[^1]:F1} ms"));
+        }
+
+        await Measure("movements", ReadPage);
+        await Measure("balances", ReadBalances);
     }
 
     private sealed record ApplyStockMovementPage(Guid Id);
+    private sealed record StockBalanceSample(Guid ProductId, decimal Balance);
 
     [Fact]
     public async Task PayrollPermissionIsExplicitAndRevokedWithoutRelogin()

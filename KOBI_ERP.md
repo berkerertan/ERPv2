@@ -42,6 +42,8 @@ Her akış için gerçek API ve kalıcı veri, firma izolasyonu, rol sınırı, 
 
 16 Aralık 2026 yerel ölçümünde SQL Server LocalDB üzerinde tek depo ve ürüne ait 100.000 sentetik hareket kullanıldı. Depo, ürün ve referans filtresiyle 50 satırlık ilk sayfa, 8 eşzamanlı istek akışında toplam 160 kez okundu. Isınma isteklerinden sonra p50 187,8 ms, p95 199,4 ms ve en uzun yanıt 271,1 ms ölçüldü. Süreler test sunucusunda HTTP isteği ve yanıtın okunmasını kapsıyor. Eski sürümle karşılaştırma ve üretim ortamı ölçümü açık.
 
+Stok bakiyesinde hareketler SQL tarafında depo ve ürün bazında toplanır. Aynı sentetik veri hacmiyle ikinci çalıştırmada, 8 eşzamanlı akış ve 160 istek için bakiye uç noktasında p50 74,2 ms, p95 81,8 ms ve en uzun yanıt 85,3 ms ölçüldü. Test bütün yanıtların 100.000 adet bakiye döndürdüğünü kontrol etti. Bu örnek tek depo ve ürünü kapsıyor. Çok sayıda farklı ürün ve depo içeren veri ile üretim ortamı ayrı ölçülmeli.
+
 ```powershell
 $env:ERP_RUN_STOCK_BENCHMARK = '1'
 dotnet test --filter FullyQualifiedName~FilteredStockMovementLatency --logger 'console;verbosity=detailed'

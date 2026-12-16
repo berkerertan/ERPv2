@@ -21,6 +21,15 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<WarehouseProductBalance>> GetBalancesAsync(CancellationToken cancellationToken)
+    {
+        return await _dbContext.StockMovements
+            .GroupBy(m => new { m.WarehouseId, m.ProductId })
+            .Select(group => new WarehouseProductBalance(group.Key.WarehouseId, group.Key.ProductId,
+                group.Sum(m => m.Type == StockMovementType.In ? m.Quantity : -m.Quantity)))
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<decimal> GetCurrentQuantityAsync(Guid warehouseId, Guid productId, CancellationToken cancellationToken = default)
     {
         return await _dbContext.StockMovements
