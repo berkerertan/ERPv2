@@ -6,6 +6,7 @@ using ERP.Application.Features.PurchaseOrders.Commands.CreatePurchaseOrder;
 using ERP.Application.Features.PurchaseOrders.Commands.DeletePurchaseOrder;
 using ERP.Application.Features.PurchaseOrders.Commands.RejectPurchaseOrder;
 using ERP.Application.Features.PurchaseOrders.Commands.UpdatePurchaseOrder;
+using ERP.Application.Features.PurchaseOrders.Queries.FindPurchaseOrder;
 using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseOrderById;
 using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseOrders;
 using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseRecommendationHistory;
@@ -38,6 +39,14 @@ public sealed class PurchaseOrdersController(IMediator mediator) : ControllerBas
     {
         var response = await mediator.Send(new GetPurchaseOrderByIdQuery(id), cancellationToken);
         return Ok(response);
+    }
+
+    [HttpGet("by-number")]
+    public async Task<ActionResult<PurchaseOrderReferenceDto>> FindByNumber(
+        [FromQuery, System.ComponentModel.DataAnnotations.Required, System.ComponentModel.DataAnnotations.StringLength(30)] string orderNo,
+        CancellationToken cancellationToken)
+    {
+        return Ok(await mediator.Send(new FindPurchaseOrderQuery(orderNo), cancellationToken));
     }
 
     [HttpGet("recommendations")]

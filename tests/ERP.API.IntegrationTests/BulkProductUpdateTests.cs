@@ -677,6 +677,15 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         purchase.EnsureSuccessStatusCode();
         var purchaseId = await DeserializeGuidAsync(purchase);
         (await client.PostAsync($"/api/purchase-orders/{purchaseId}/approve", null)).EnsureSuccessStatusCode();
+        const string lookupPath = "/api/purchase-orders/by-number?orderNo=LEAD-PO-1";
+        using var reference = JsonDocument.Parse(await client.GetStringAsync(lookupPath));
+        Assert.Equal(purchaseId, reference.RootElement.GetProperty("id").GetGuid());
+        Assert.Equal(warehouseId, reference.RootElement.GetProperty("warehouseId").GetGuid());
+        Assert.Equal(supplierCariAccountId, reference.RootElement.GetProperty("supplierCariAccountId").GetGuid());
+        using var other = factory.CreateClient();
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        using var isolated = await other.GetAsync(lookupPath);
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, isolated.StatusCode);
 
         using var sale = await client.PostAsJsonAsync("/api/sales-orders", new
         {
