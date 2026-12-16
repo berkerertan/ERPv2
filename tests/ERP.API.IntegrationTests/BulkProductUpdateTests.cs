@@ -632,6 +632,17 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(await reverse.Content.ReadAsStringAsync(), await reverseRetry.Content.ReadAsStringAsync());
         using var restored = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/balances?warehouseId={secondWarehouseId}"));
         Assert.Equal(2m, Assert.Single(restored.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
+        (await client.PostAsJsonAsync("/api/products/bulk-stock-update", new
+        {
+            warehouseId = secondWarehouseId, items = new[] { new { productId = firstProductId, quantityDelta = -1.5m, unitPrice = 50m } }
+        })).EnsureSuccessStatusCode();
+        using var alerts = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/critical-alerts?warehouseId={secondWarehouseId}"));
+        var alert = Assert.Single(alerts.RootElement.EnumerateArray());
+        Assert.Equal(firstProductId, alert.GetProperty("productId").GetGuid());
+        Assert.Equal(0.5m, alert.GetProperty("currentQuantity").GetDecimal());
+        Assert.Equal(0.5m, alert.GetProperty("missingQuantity").GetDecimal());
+        using var otherAlerts = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/critical-alerts?warehouseId={warehouseId}"));
+        Assert.Empty(otherAlerts.RootElement.EnumerateArray());
     }
 
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)
