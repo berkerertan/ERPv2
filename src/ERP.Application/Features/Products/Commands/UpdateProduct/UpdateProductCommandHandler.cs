@@ -1,17 +1,29 @@
 using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Exceptions;
 using ERP.Domain.Common;
+using FluentValidation;
 using MediatR;
 
 namespace ERP.Application.Features.Products.Commands.UpdateProduct;
 
-public sealed class UpdateProductCommandHandler(IProductRepository productRepository)
+public sealed class UpdateProductCommandHandler(
+    IProductRepository productRepository,
+    IWarehouseRepository warehouseRepository)
     : IRequestHandler<UpdateProductCommand>
 {
     public async Task Handle(UpdateProductCommand request, CancellationToken cancellationToken)
     {
         var product = await productRepository.GetByIdAsync(request.ProductId, cancellationToken)
             ?? throw new NotFoundException("Product not found.");
+
+        if (request.DefaultWarehouseId is Guid warehouseId)
+        {
+            var warehouse = await warehouseRepository.GetByIdAsync(warehouseId, cancellationToken);
+            if (warehouse is null || warehouse.TenantAccountId != product.TenantAccountId)
+            {
+                throw new ValidationException("Default warehouse not found.");
+            }
+        }
 
         var code = NormalizeRequired(request.Code);
         var codeOwner = await productRepository.GetByCodeAsync(code, cancellationToken);

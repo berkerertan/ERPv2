@@ -652,6 +652,35 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(1m, zeroStock.GetProperty("missingQuantity").GetDecimal());
     }
 
+    [Fact]
+    public async Task ProductDefaultWarehouseMustBelongToTheProductTenant()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        using var other = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        var warehouse = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var foreignWarehouse = await CreateWarehouseAsync(other, await CreateBranchAsync(other, await CreateCompanyAsync(other)));
+        var request = new { code = "DEPOT-01", name = "Depo testi", unit = "EA", defaultWarehouseId = (Guid?)foreignWarehouse };
+        using var foreignCreate = await client.PostAsJsonAsync("/api/products", request);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, foreignCreate.StatusCode);
+        using var unknownCreate = await client.PostAsJsonAsync("/api/products", request with { defaultWarehouseId = Guid.NewGuid() });
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, unknownCreate.StatusCode);
+
+        var product = await CreateProductAsync(client, request.code, request.name, warehouse);
+        var path = $"/api/products/{product}";
+        using var foreignUpdate = await client.PutAsJsonAsync(path, request);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, foreignUpdate.StatusCode);
+        using var saved = JsonDocument.Parse(await client.GetStringAsync(path));
+        Assert.Equal(warehouse, saved.RootElement.GetProperty("defaultWarehouseId").GetGuid());
+
+        using var clear = await client.PutAsJsonAsync(path, request with { defaultWarehouseId = null });
+        clear.EnsureSuccessStatusCode();
+        using var cleared = JsonDocument.Parse(await client.GetStringAsync(path));
+        Assert.Equal(JsonValueKind.Null, cleared.RootElement.GetProperty("defaultWarehouseId").ValueKind);
+    }
+
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)
     {
         var response = await client.PostAsJsonAsync("/api/auth/login", new { userName, password });

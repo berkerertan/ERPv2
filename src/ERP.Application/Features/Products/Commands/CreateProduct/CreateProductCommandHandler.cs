@@ -1,17 +1,31 @@
 using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Security;
 using ERP.Application.Common.Exceptions;
 using ERP.Domain.Common;
 using ERP.Domain.Entities;
+using FluentValidation;
 using MediatR;
 
 namespace ERP.Application.Features.Products.Commands.CreateProduct;
 
-public sealed class CreateProductCommandHandler(IProductRepository productRepository)
+public sealed class CreateProductCommandHandler(
+    IProductRepository productRepository,
+    IWarehouseRepository warehouseRepository,
+    ICurrentTenantService currentTenantService)
     : IRequestHandler<CreateProductCommand, Guid>
 {
     public async Task<Guid> Handle(CreateProductCommand request, CancellationToken cancellationToken)
     {
         var code = NormalizeRequired(request.Code);
+
+        if (request.DefaultWarehouseId is Guid warehouseId)
+        {
+            var warehouse = await warehouseRepository.GetByIdAsync(warehouseId, cancellationToken);
+            if (warehouse is null || warehouse.TenantAccountId != (currentTenantService.TenantId ?? Guid.Empty))
+            {
+                throw new ValidationException("Default warehouse not found.");
+            }
+        }
         if (await productRepository.GetByCodeAsync(code, cancellationToken) is not null)
         {
             throw new ConflictException("Product code already exists.");
