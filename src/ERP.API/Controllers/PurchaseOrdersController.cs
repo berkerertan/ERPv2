@@ -13,9 +13,13 @@ using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseRecommendationH
 using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseRecommendationHistoryById;
 using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseRecommendations;
 using ERP.Domain.Constants;
+using ERP.Infrastructure.Persistence;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using System.Data;
 using System.Security.Claims;
 
 namespace ERP.API.Controllers;
@@ -23,7 +27,7 @@ namespace ERP.API.Controllers;
 [ApiController]
 [Route("api/purchase-orders")]
 [RequirePolicy("TierUserOrAdmin")]
-public sealed class PurchaseOrdersController(IMediator mediator) : ControllerBase
+public sealed class PurchaseOrdersController(IMediator mediator, ErpDbContext dbContext) : ControllerBase
 {
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<PurchaseOrderDto>), StatusCodes.Status200OK)]
@@ -125,43 +129,66 @@ public sealed class PurchaseOrdersController(IMediator mediator) : ControllerBas
             request.WarehouseId,
             request.Items.Select(x => new UpdatePurchaseOrderItemInput(x.ProductId, x.Quantity, x.UnitPrice)).ToList());
 
-        await mediator.Send(command, cancellationToken);
-        return NoContent();
+        return await SaveOrderChange(command, cancellationToken);
     }
 
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
-        await mediator.Send(new DeletePurchaseOrderCommand(id), cancellationToken);
-        return NoContent();
+        return await SaveOrderChange(new DeletePurchaseOrderCommand(id), cancellationToken);
     }
 
     [HttpPost("{id:guid}/approve")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Approve(Guid id, CancellationToken cancellationToken)
     {
-        await mediator.Send(
+        return await SaveOrderChange(
             new ApprovePurchaseOrderCommand(
                 id,
                 GetCurrentUserId(),
                 User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name),
             cancellationToken);
-        return NoContent();
     }
 
     [HttpPost("{id:guid}/reject")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Reject(Guid id, [FromBody] RejectOrderRequest request, CancellationToken cancellationToken)
     {
-        await mediator.Send(
+        return await SaveOrderChange(
             new RejectPurchaseOrderCommand(
                 id,
                 request.Reason,
                 GetCurrentUserId(),
                 User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name),
             cancellationToken);
-        return NoContent();
+    }
+
+    private async Task<IActionResult> SaveOrderChange(IRequest command, CancellationToken cancellationToken)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        var committed = false;
+        try
+        {
+            await mediator.Send(command, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            committed = true;
+            return NoContent();
+        }
+        catch (Exception exception) when (exception.GetBaseException() is SqlException { Number: 1205 })
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Detail = "Sipariş veya cari hesap aynı anda güncellendi. İşlemi yeniden deneyin."
+            });
+        }
+        finally
+        {
+            // The request audit middleware saves with the same context after the controller returns.
+            if (!committed)
+                dbContext.ChangeTracker.Clear();
+        }
     }
 
     private Guid? GetCurrentUserId()

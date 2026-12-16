@@ -676,7 +676,14 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         using var purchase = await Purchase("LEAD-PO-1", 170);
         purchase.EnsureSuccessStatusCode();
         var purchaseId = await DeserializeGuidAsync(purchase);
-        (await client.PostAsync($"/api/purchase-orders/{purchaseId}/approve", null)).EnsureSuccessStatusCode();
+        var approvePath = $"/api/purchase-orders/{purchaseId}/approve";
+        var approvals = await Task.WhenAll(client.PostAsync(approvePath, null), client.PostAsync(approvePath, null));
+        using var firstApproval = approvals[0];
+        using var secondApproval = approvals[1];
+        Assert.Single(approvals, response => response.StatusCode == System.Net.HttpStatusCode.NoContent);
+        Assert.Single(approvals, response => response.StatusCode == System.Net.HttpStatusCode.Conflict);
+        using var supplier = JsonDocument.Parse(await client.GetStringAsync($"/api/cari-accounts/{supplierCariAccountId}"));
+        Assert.Equal(-850m, supplier.RootElement.GetProperty("currentBalance").GetDecimal());
         const string lookupPath = "/api/purchase-orders/by-number?orderNo=LEAD-PO-1";
         using var reference = JsonDocument.Parse(await client.GetStringAsync(lookupPath));
         Assert.Equal(purchaseId, reference.RootElement.GetProperty("id").GetGuid());
