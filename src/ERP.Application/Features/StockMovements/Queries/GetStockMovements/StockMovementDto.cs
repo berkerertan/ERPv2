@@ -13,4 +13,6 @@ public sealed record StockMovementDto(
     decimal Quantity,
     decimal UnitPrice,
     DateTime MovementDateUtc,
-    string? ReferenceNo);
+    string? ReferenceNo,
+    Guid? TransferRequestId = null,
+    Guid? ReversesTransferId = null);

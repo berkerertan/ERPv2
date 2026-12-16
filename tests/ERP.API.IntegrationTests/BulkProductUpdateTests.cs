@@ -624,6 +624,14 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/stock-movements/{outgoingId}")).StatusCode);
         using var destination = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/balances?warehouseId={secondWarehouseId}"));
         Assert.Equal(5m, Assert.Single(destination.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
+        var reversePath = $"/api/stock-movements/transfer/{requestId}/reverse";
+        using var reverse = await client.PostAsync(reversePath, null);
+        reverse.EnsureSuccessStatusCode();
+        using var reverseRetry = await client.PostAsync(reversePath, null);
+        reverseRetry.EnsureSuccessStatusCode();
+        Assert.Equal(await reverse.Content.ReadAsStringAsync(), await reverseRetry.Content.ReadAsStringAsync());
+        using var restored = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/balances?warehouseId={secondWarehouseId}"));
+        Assert.Equal(2m, Assert.Single(restored.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
     }
 
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)

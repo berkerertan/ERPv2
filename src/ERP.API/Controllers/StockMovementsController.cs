@@ -198,6 +198,39 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
         return Ok(response);
     }
 
+    [HttpPost("transfer/{id:guid}/reverse")]
+    public async Task<ActionResult<TransferStockResult>> ReverseTransfer(Guid id, [FromServices] ErpDbContext dbContext,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.Serializable, cancellationToken);
+        var original = await dbContext.StockMovements.Where(m => m.TransferRequestId == id)
+            .AsNoTracking().ToListAsync(cancellationToken);
+        var outgoing = original.SingleOrDefault(m => m.Reason == ERP.Domain.Enums.StockMovementReason.TransferOut);
+        var incoming = original.SingleOrDefault(m => m.Reason == ERP.Domain.Enums.StockMovementReason.TransferIn);
+        if (outgoing is null || incoming is null) return NotFound();
+        if (outgoing.ReversesTransferId.HasValue) return Conflict("Ters transfer yeniden ters kaydedilemez.");
+
+        var existing = await dbContext.StockMovements.Where(m => m.ReversesTransferId == id)
+            .AsNoTracking().ToListAsync(cancellationToken);
+        if (existing.Count > 0)
+        {
+            var reverseOut = existing.Single(m => m.Reason == ERP.Domain.Enums.StockMovementReason.TransferOut);
+            var reverseIn = existing.Single(m => m.Reason == ERP.Domain.Enums.StockMovementReason.TransferIn);
+            return Ok(new TransferStockResult(reverseOut.Id, reverseIn.Id, reverseOut.ReferenceNo!,
+                DateTime.SpecifyKind(reverseOut.MovementDateUtc, DateTimeKind.Utc)));
+        }
+
+        var key = Guid.NewGuid();
+        var response = await mediator.Send(new TransferStockCommand(incoming.WarehouseId, outgoing.WarehouseId,
+            outgoing.ProductId, outgoing.Quantity, outgoing.UnitPrice, $"TRI-{id:N}", key), cancellationToken);
+        var reversal = await dbContext.StockMovements.Where(m => m.TransferRequestId == key).ToListAsync(cancellationToken);
+        foreach (var movement in reversal) movement.ReversesTransferId = id;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Ok(response);
+    }
+
     [HttpPut("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateStockMovementRequest request, CancellationToken cancellationToken)

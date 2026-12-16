@@ -27,7 +27,8 @@ public sealed class TransferStockCommandHandler(
                     outgoing.Quantity != request.Quantity || outgoing.UnitPrice != request.UnitPrice ||
                     outgoing.ReferenceNo != (reference ?? $"TRF-{requestId:N}"))
                     throw new ConflictException("İşlem kimliği farklı bir transfer için kullanılmış.");
-                return new TransferStockResult(outgoing.Id, incoming.Id, outgoing.ReferenceNo!, outgoing.MovementDateUtc);
+                return new TransferStockResult(outgoing.Id, incoming.Id, outgoing.ReferenceNo!,
+                    DateTime.SpecifyKind(outgoing.MovementDateUtc, DateTimeKind.Utc));
             }
         }
         if (await warehouseRepository.GetByIdAsync(request.SourceWarehouseId, cancellationToken) is null)

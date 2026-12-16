@@ -72,6 +72,8 @@ public sealed class GetStockMovementsQueryHandler(IStockMovementRepository stock
                 x.Quantity,
                 x.UnitPrice,
                 x.MovementDateUtc,
-                x.ReferenceNo));
+                x.ReferenceNo,
+                x.TransferRequestId,
+                x.ReversesTransferId));
     }
 }

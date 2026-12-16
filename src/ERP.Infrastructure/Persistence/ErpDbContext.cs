@@ -605,6 +605,8 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasIndex(x => x.InventoryCountSessionId);
             builder.HasIndex(x => new { x.TenantAccountId, x.TransferRequestId, x.Reason })
                 .IsUnique().HasFilter("[TransferRequestId] IS NOT NULL");
+            builder.HasIndex(x => new { x.TenantAccountId, x.ReversesTransferId, x.Reason })
+                .IsUnique().HasFilter("[ReversesTransferId] IS NOT NULL");
             builder.Property(x => x.Quantity).HasPrecision(18, 3);
             builder.Property(x => x.UnitPrice).HasPrecision(18, 2);
             builder.Property(x => x.ReferenceNo).HasMaxLength(50);

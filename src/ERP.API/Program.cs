@@ -457,6 +457,16 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                         ON StockMovements(TenantAccountId, TransferRequestId, Reason) WHERE TransferRequestId IS NOT NULL;
                     """);
             }
+            var transferReversalColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('StockMovements') WHERE name = 'ReversesTransferId'").SingleAsync();
+            if (transferReversalColumn == 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE StockMovements ADD COLUMN ReversesTransferId TEXT NULL;
+                    CREATE UNIQUE INDEX IX_StockMovements_TenantAccountId_ReversesTransferId_Reason
+                        ON StockMovements(TenantAccountId, ReversesTransferId, Reason) WHERE ReversesTransferId IS NOT NULL;
+                    """);
+            }
             await transaction.CommitAsync();
             return;
         }

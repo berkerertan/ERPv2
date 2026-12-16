@@ -3363,6 +3363,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<Guid?>("ReversesTransferId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("TenantAccountId")
                         .HasColumnType("uniqueidentifier");
 
@@ -3391,6 +3394,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantAccountId");
 
                     b.HasIndex("WarehouseId");
+
+                    b.HasIndex("TenantAccountId", "ReversesTransferId", "Reason")
+                        .IsUnique()
+                        .HasFilter("[ReversesTransferId] IS NOT NULL");
 
                     b.HasIndex("TenantAccountId", "TransferRequestId", "Reason")
                         .IsUnique()
