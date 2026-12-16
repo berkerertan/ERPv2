@@ -37,3 +37,12 @@ DİA'nın çözüm kataloğu e-Dönüşüm, e-Banka, dış ticaret, saha satış
 | Sektörel operasyon | Mağaza vardiya kapanışı, restoran masa ve adisyon akışı, otel rezervasyonundan hesap kapanışına kadar ayrı doğrulamalar |
 
 Her akış için gerçek API ve kalıcı veri, firma izolasyonu, rol sınırı, denetim kaydı, hata ve tekrar deneme senaryoları ile normal kullanıcı ekranı doğrulanır. Performans karşılaştırmasında veri hacmi, eşzamanlı kullanıcı sayısı ve p95 süreleri birlikte kaydedilir. Kullanım kolaylığı için başlangıç ve bitiş adımları aynı uçtan uca senaryoda ölçülür. Tablo geliştirme kapsamını gösterir ve senaryoların tamamlanma kanıtı test sonuçlarında tutulur.
+
+### Stok hareketi listesi performans ölçümü
+
+16 Aralık 2026 yerel ölçümünde SQL Server LocalDB üzerinde tek depo ve ürüne ait 100.000 sentetik hareket kullanıldı. Depo, ürün ve referans filtresiyle 50 satırlık ilk sayfa, 8 eşzamanlı istek akışında toplam 160 kez okundu. Isınma isteklerinden sonra p50 187,8 ms, p95 199,4 ms ve en uzun yanıt 271,1 ms ölçüldü. Süreler test sunucusunda HTTP isteği ve yanıtın okunmasını kapsıyor. Eski sürümle karşılaştırma ve üretim ortamı ölçümü açık.
+
+```powershell
+$env:ERP_RUN_STOCK_BENCHMARK = '1'
+dotnet test --filter FullyQualifiedName~FilteredStockMovementLatency --logger 'console;verbosity=detailed'
+```

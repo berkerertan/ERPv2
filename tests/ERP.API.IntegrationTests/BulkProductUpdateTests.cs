@@ -1,14 +1,72 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Diagnostics;
 using ERP.API.Contracts.StockMovements;
+using ERP.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace ERP.API.IntegrationTests;
 
-public sealed class BulkProductUpdateTests
+public sealed class BulkProductUpdateTests(ITestOutputHelper output)
 {
+    [StockBenchmark]
+    public async Task FilteredStockMovementLatency()
+    {
+        const int rowCount = 100_000;
+        const int concurrency = 8;
+        const int requestsPerClient = 20;
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        using var user = JsonDocument.Parse(await client.GetStringAsync("/api/auth/me"));
+        var tenantId = user.RootElement.GetProperty("tenantId").GetGuid();
+        var warehouseId = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var productId = await CreateProductAsync(client, "PERF-P01", "Test ürünü");
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ErpDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                WITH Digits AS (SELECT n FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) AS V(n)),
+                Numbers AS (
+                    SELECT a.n + b.n*10 + c.n*100 + d.n*1000 + e.n*10000 AS n
+                    FROM Digits a CROSS JOIN Digits b CROSS JOIN Digits c CROSS JOIN Digits d CROSS JOIN Digits e
+                )
+                INSERT INTO StockMovements
+                    (Id, TenantAccountId, WarehouseId, ProductId, Type, Reason, Quantity, UnitPrice, MovementDateUtc, ReferenceNo, CreatedAtUtc)
+                SELECT NEWID(), {tenantId}, {warehouseId}, {productId}, 1, 1, 1, 5,
+                    DATEADD(second, -n, SYSUTCDATETIME()), CONCAT('PERF-', n), SYSUTCDATETIME()
+                FROM Numbers WHERE n < {rowCount}
+                """);
+        }
+
+        var path = $"/api/stock-movements?warehouseId={warehouseId}&productId={productId}&q=perf&pageSize=50";
+        async Task<double> ReadPage()
+        {
+            var started = Stopwatch.GetTimestamp();
+            var page = await client.GetFromJsonAsync<ApplyStockMovementPage[]>(path);
+            Assert.Equal(50, page?.Length);
+            return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
+        for (var warmup = 0; warmup < concurrency; warmup++) await ReadPage();
+        var concurrentClients = Enumerable.Range(0, concurrency).Select(async _ =>
+        {
+            var samples = new double[requestsPerClient];
+            for (var index = 0; index < samples.Length; index++) samples[index] = await ReadPage();
+            return samples;
+        });
+        var elapsed = (await Task.WhenAll(concurrentClients)).SelectMany(samples => samples).Order().ToArray();
+        double Percentile(double percentile) => elapsed[(int)Math.Ceiling(elapsed.Length * percentile) - 1];
+        output.WriteLine(FormattableString.Invariant(
+            $"SQL Server LocalDB | Rows={rowCount} | Concurrency={concurrency} | Requests={elapsed.Length} | p50={Percentile(0.50):F1} ms | p95={Percentile(0.95):F1} ms | max={elapsed[^1]:F1} ms"));
+    }
+
+    private sealed record ApplyStockMovementPage(Guid Id);
+
     [Fact]
     public async Task PayrollPermissionIsExplicitAndRevokedWithoutRelogin()
     {
@@ -594,5 +652,14 @@ public sealed class BulkProductUpdateTests
         var payload = await response.Content.ReadAsStringAsync();
         var value = JsonSerializer.Deserialize<Guid>(payload);
         return value == Guid.Empty ? throw new InvalidOperationException("Expected a valid Guid response.") : value;
+    }
+}
+
+public sealed class StockBenchmarkAttribute : FactAttribute
+{
+    public StockBenchmarkAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("ERP_RUN_STOCK_BENCHMARK") != "1")
+            Skip = "Enable ERP_RUN_STOCK_BENCHMARK=1 to seed and measure the isolated SQL Server test database.";
     }
 }
