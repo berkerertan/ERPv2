@@ -6,4 +6,5 @@ public sealed record TransferStockRequest(
     Guid ProductId,
     decimal Quantity,
     decimal UnitPrice,
-    string? ReferenceNo);
+    string? ReferenceNo,
+    Guid? RequestId = null);

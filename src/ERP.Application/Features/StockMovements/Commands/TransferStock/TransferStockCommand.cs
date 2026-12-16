@@ -8,4 +8,5 @@ public sealed record TransferStockCommand(
     Guid ProductId,
     decimal Quantity,
     decimal UnitPrice,
-    string? ReferenceNo) : IRequest<TransferStockResult>;
+    string? ReferenceNo,
+    Guid? RequestId = null) : IRequest<TransferStockResult>;

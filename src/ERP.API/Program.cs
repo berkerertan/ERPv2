@@ -447,6 +447,16 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_PayrollRecords_EmployeeId_Period ON PayrollRecords(EmployeeId, Period);
                 """);
+            var transferKeyColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('StockMovements') WHERE name = 'TransferRequestId'").SingleAsync();
+            if (transferKeyColumn == 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE StockMovements ADD COLUMN TransferRequestId TEXT NULL;
+                    CREATE UNIQUE INDEX IX_StockMovements_TenantAccountId_TransferRequestId_Reason
+                        ON StockMovements(TenantAccountId, TransferRequestId, Reason) WHERE TransferRequestId IS NOT NULL;
+                    """);
+            }
             await transaction.CommitAsync();
             return;
         }

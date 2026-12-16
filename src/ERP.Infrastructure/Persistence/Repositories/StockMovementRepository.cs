@@ -15,6 +15,9 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
         _dbContext = dbContext;
     }
 
+    public async Task<IReadOnlyList<StockMovement>> GetTransferAsync(Guid requestId, CancellationToken cancellationToken) =>
+        await _dbContext.StockMovements.AsNoTracking().Where(m => m.TransferRequestId == requestId).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<StockMovementDto>> SearchAsync(GetStockMovementsQuery request, CancellationToken cancellationToken)
     {
         return await GetStockMovementsQueryHandler.BuildQuery(_dbContext.StockMovements.AsNoTracking(), request)

@@ -603,6 +603,8 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.ToTable("StockMovements");
             builder.HasIndex(x => new { x.TenantAccountId, x.WarehouseId, x.ProductId, x.MovementDateUtc });
             builder.HasIndex(x => x.InventoryCountSessionId);
+            builder.HasIndex(x => new { x.TenantAccountId, x.TransferRequestId, x.Reason })
+                .IsUnique().HasFilter("[TransferRequestId] IS NOT NULL");
             builder.Property(x => x.Quantity).HasPrecision(18, 3);
             builder.Property(x => x.UnitPrice).HasPrecision(18, 2);
             builder.Property(x => x.ReferenceNo).HasMaxLength(50);

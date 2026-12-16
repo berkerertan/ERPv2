@@ -179,17 +179,22 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
     [ProducesResponseType(typeof(TransferStockResult), StatusCodes.Status200OK)]
     public async Task<ActionResult<TransferStockResult>> Transfer(
         [FromBody] TransferStockRequest request,
+        [FromServices] ErpDbContext dbContext,
         CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.Serializable, cancellationToken);
         var command = new TransferStockCommand(
             request.SourceWarehouseId,
             request.DestinationWarehouseId,
             request.ProductId,
             request.Quantity,
             request.UnitPrice,
-            request.ReferenceNo);
+            request.ReferenceNo,
+            request.RequestId);
 
         var response = await mediator.Send(command, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return Ok(response);
     }
 

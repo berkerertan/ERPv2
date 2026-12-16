@@ -3366,6 +3366,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("TenantAccountId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("TransferRequestId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int>("Type")
                         .HasColumnType("int");
 
@@ -3388,6 +3391,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantAccountId");
 
                     b.HasIndex("WarehouseId");
+
+                    b.HasIndex("TenantAccountId", "TransferRequestId", "Reason")
+                        .IsUnique()
+                        .HasFilter("[TransferRequestId] IS NOT NULL");
 
                     b.HasIndex("TenantAccountId", "WarehouseId", "ProductId", "MovementDateUtc");
 

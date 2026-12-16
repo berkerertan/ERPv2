@@ -16,6 +16,15 @@ public sealed class StockMovementRepository : InMemoryRepository<StockMovement>,
 
     protected override List<StockMovement> Entities => _store.StockMovements;
 
+    public Task<IReadOnlyList<StockMovement>> GetTransferAsync(Guid requestId, CancellationToken cancellationToken)
+    {
+        lock (_store.SyncRoot)
+        {
+            IReadOnlyList<StockMovement> movements = Entities.Where(m => !m.IsDeleted && m.TransferRequestId == requestId).ToList();
+            return Task.FromResult(movements);
+        }
+    }
+
     public async Task<IReadOnlyList<StockMovementDto>> SearchAsync(GetStockMovementsQuery request, CancellationToken cancellationToken)
     {
         var rows = await GetAllAsync(cancellationToken);

@@ -14,6 +14,22 @@ public sealed class TransferStockCommandHandler(
 {
     public async Task<TransferStockResult> Handle(TransferStockCommand request, CancellationToken cancellationToken)
     {
+        var reference = string.IsNullOrWhiteSpace(request.ReferenceNo) ? null : request.ReferenceNo.Trim();
+        if (request.RequestId is { } requestId)
+        {
+            var previous = await stockMovementRepository.GetTransferAsync(requestId, cancellationToken);
+            if (previous.Count > 0)
+            {
+                var outgoing = previous.SingleOrDefault(m => m.Reason == StockMovementReason.TransferOut);
+                var incoming = previous.SingleOrDefault(m => m.Reason == StockMovementReason.TransferIn);
+                if (outgoing is null || incoming is null || outgoing.WarehouseId != request.SourceWarehouseId ||
+                    incoming.WarehouseId != request.DestinationWarehouseId || outgoing.ProductId != request.ProductId ||
+                    outgoing.Quantity != request.Quantity || outgoing.UnitPrice != request.UnitPrice ||
+                    outgoing.ReferenceNo != (reference ?? $"TRF-{requestId:N}"))
+                    throw new ConflictException("İşlem kimliği farklı bir transfer için kullanılmış.");
+                return new TransferStockResult(outgoing.Id, incoming.Id, outgoing.ReferenceNo!, outgoing.MovementDateUtc);
+            }
+        }
         if (await warehouseRepository.GetByIdAsync(request.SourceWarehouseId, cancellationToken) is null)
         {
             throw new NotFoundException("Source warehouse not found.");
@@ -39,15 +55,14 @@ public sealed class TransferStockCommandHandler(
             throw new ConflictException($"Insufficient stock in source warehouse. Available: {available}, requested: {request.Quantity}.");
         }
 
-        var referenceNo = string.IsNullOrWhiteSpace(request.ReferenceNo)
-            ? $"TRF-{DateTime.UtcNow:yyyyMMddHHmmssfff}"
-            : request.ReferenceNo.Trim();
+        var referenceNo = reference ?? (request.RequestId is { } key ? $"TRF-{key:N}" : $"TRF-{DateTime.UtcNow:yyyyMMddHHmmssfff}");
 
         var movementDateUtc = DateTime.UtcNow;
 
         var outMovement = new StockMovement
         {
             WarehouseId = request.SourceWarehouseId,
+            TransferRequestId = request.RequestId,
             ProductId = request.ProductId,
             Type = StockMovementType.Out,
             Reason = StockMovementReason.TransferOut,
@@ -57,11 +72,10 @@ public sealed class TransferStockCommandHandler(
             MovementDateUtc = movementDateUtc
         };
 
-        await stockMovementRepository.AddAsync(outMovement, cancellationToken);
-
         var inMovement = new StockMovement
         {
             WarehouseId = request.DestinationWarehouseId,
+            TransferRequestId = request.RequestId,
             ProductId = request.ProductId,
             Type = StockMovementType.In,
             Reason = StockMovementReason.TransferIn,
@@ -71,7 +85,7 @@ public sealed class TransferStockCommandHandler(
             MovementDateUtc = movementDateUtc
         };
 
-        await stockMovementRepository.AddAsync(inMovement, cancellationToken);
+        await stockMovementRepository.AddRangeAsync([outMovement, inMovement], cancellationToken);
 
         return new TransferStockResult(outMovement.Id, inMovement.Id, referenceNo, movementDateUtc);
     }

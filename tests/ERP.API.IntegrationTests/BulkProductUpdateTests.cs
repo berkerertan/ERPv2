@@ -606,6 +606,24 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(firstProductId, Assert.Single(filtered.RootElement.EnumerateArray()).GetProperty("productId").GetGuid());
         using var outside = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements?page=2147483647&pageSize=200"));
         Assert.Empty(outside.RootElement.EnumerateArray());
+        var requestId = Guid.NewGuid();
+        Task<HttpResponseMessage> Transfer(decimal quantity) => client.PostAsJsonAsync("/api/stock-movements/transfer", new
+        {
+            sourceWarehouseId = warehouseId, destinationWarehouseId = secondWarehouseId,
+            productId = firstProductId, quantity, unitPrice = 50m, requestId
+        });
+        using var transfer = await Transfer(3);
+        transfer.EnsureSuccessStatusCode();
+        using var retry = await Transfer(3);
+        retry.EnsureSuccessStatusCode();
+        using var result = JsonDocument.Parse(await transfer.Content.ReadAsStringAsync());
+        using var repeated = JsonDocument.Parse(await retry.Content.ReadAsStringAsync());
+        var outgoingId = result.RootElement.GetProperty("outMovementId").GetGuid();
+        Assert.Equal(outgoingId, repeated.RootElement.GetProperty("outMovementId").GetGuid());
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Transfer(4)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/stock-movements/{outgoingId}")).StatusCode);
+        using var destination = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/balances?warehouseId={secondWarehouseId}"));
+        Assert.Equal(5m, Assert.Single(destination.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
     }
 
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)
