@@ -11,7 +11,8 @@ public sealed class GetStockBalancesQueryHandler(
 {
     public async Task<IReadOnlyList<StockReportItemDto>> Handle(GetStockBalancesQuery request, CancellationToken cancellationToken)
     {
-        var balances = await stockMovementRepository.GetBalancesAsync(cancellationToken);
+        var balances = await stockMovementRepository.GetBalancesAsync(request.WarehouseId, cancellationToken);
+        if (balances.Count == 0) return [];
         var warehouses = (await warehouseRepository.GetAllAsync(cancellationToken)).ToDictionary(x => x.Id);
         var products = (await productRepository.GetAllAsync(cancellationToken)).ToDictionary(x => x.Id);
 

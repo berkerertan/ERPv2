@@ -22,11 +22,12 @@ public sealed class StockMovementRepository : InMemoryRepository<StockMovement>,
         return GetStockMovementsQueryHandler.BuildQuery(rows.AsQueryable(), request).ToList();
     }
 
-    public Task<IReadOnlyList<WarehouseProductBalance>> GetBalancesAsync(CancellationToken cancellationToken)
+    public Task<IReadOnlyList<WarehouseProductBalance>> GetBalancesAsync(Guid? warehouseId, CancellationToken cancellationToken)
     {
         lock (_store.SyncRoot)
         {
-            IReadOnlyList<WarehouseProductBalance> balances = Entities.Where(m => !m.IsDeleted)
+            IReadOnlyList<WarehouseProductBalance> balances = Entities.Where(m => !m.IsDeleted &&
+                (!warehouseId.HasValue || m.WarehouseId == warehouseId.Value))
                 .GroupBy(m => new { m.WarehouseId, m.ProductId })
                 .Select(group => new WarehouseProductBalance(group.Key.WarehouseId, group.Key.ProductId,
                     group.Sum(m => m.Type == StockMovementType.In ? m.Quantity : -m.Quantity)))

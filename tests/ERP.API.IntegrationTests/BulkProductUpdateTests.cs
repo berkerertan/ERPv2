@@ -587,6 +587,15 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
                 x.GetProperty("balance").GetDecimal() >= 10m);
 
         Assert.True(hasFirstProductBalance);
+        var secondWarehouseId = await CreateWarehouseAsync(client, branchId, "OTHER-WH");
+        (await client.PostAsJsonAsync("/api/products/bulk-stock-update", new
+        {
+            warehouseId = secondWarehouseId, items = new[] { new { productId = firstProductId, quantityDelta = 2m, unitPrice = 50m } }
+        })).EnsureSuccessStatusCode();
+        using var secondWarehouse = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/balances?warehouseId={secondWarehouseId}"));
+        var secondBalance = Assert.Single(secondWarehouse.RootElement.EnumerateArray());
+        Assert.Equal(firstProductId, secondBalance.GetProperty("productId").GetGuid());
+        Assert.Equal(2m, secondBalance.GetProperty("balance").GetDecimal());
         var movementList = $"/api/stock-movements?warehouseId={warehouseId}&q=bulk-stock&pageSize=1";
         using var firstPage = JsonDocument.Parse(await client.GetStringAsync(movementList + "&page=1"));
         using var secondPage = JsonDocument.Parse(await client.GetStringAsync(movementList + "&page=2"));
@@ -633,12 +642,12 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         return await DeserializeGuidAsync(response);
     }
 
-    private static async Task<Guid> CreateWarehouseAsync(HttpClient client, Guid branchId)
+    private static async Task<Guid> CreateWarehouseAsync(HttpClient client, Guid branchId, string? code = null)
     {
         var response = await client.PostAsJsonAsync("/api/warehouses", new
         {
             branchId,
-            code = $"WH{DateTime.UtcNow:HHmmss}",
+            code = code ?? $"WH{DateTime.UtcNow:HHmmss}",
             name = "Bulk Warehouse"
         });
         response.EnsureSuccessStatusCode();

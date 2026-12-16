@@ -59,9 +59,9 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
 
     [HttpGet("balances")]
     [ProducesResponseType(typeof(IReadOnlyList<StockReportItemDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<IReadOnlyList<StockReportItemDto>>> GetBalances(CancellationToken cancellationToken)
+    public async Task<ActionResult<IReadOnlyList<StockReportItemDto>>> GetBalances([FromQuery] Guid? warehouseId, CancellationToken cancellationToken)
     {
-        var response = await mediator.Send(new GetStockBalancesQuery(), cancellationToken);
+        var response = await mediator.Send(new GetStockBalancesQuery(warehouseId), cancellationToken);
         return Ok(response);
     }
 
