@@ -653,6 +653,60 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task PurchaseApprovalRollsBackWhenNotificationCannotBeSaved()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var warehouseId = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var productId = await CreateProductAsync(client, "ROLL-P", "Palet");
+        var secondProductId = await CreateProductAsync(client, "ROLL-P2", "Koli");
+        using var supplier = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "ROLL-S", name = "Tedarikçi", type = 2 });
+        supplier.EnsureSuccessStatusCode();
+        var supplierCariAccountId = await DeserializeGuidAsync(supplier);
+        using var order = await client.PostAsJsonAsync("/api/purchase-orders", new
+        {
+            orderNo = "ROLL-PO", warehouseId, supplierCariAccountId,
+            items = new[]
+            {
+                new { productId, quantity = 10, unitPrice = 5 },
+                new { productId = secondProductId, quantity = 3, unitPrice = 10 }
+            }
+        });
+        order.EnsureSuccessStatusCode();
+        var orderId = await DeserializeGuidAsync(order);
+        var approvePath = $"/api/purchase-orders/{orderId}/approve";
+        var balancePath = $"/api/stock-movements/balances?warehouseId={warehouseId}";
+        var supplierPath = $"/api/cari-accounts/{supplierCariAccountId}";
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ErpDbContext>();
+        await db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE UserNotifications ADD CONSTRAINT CK_TestRejectPurchaseApproval
+                CHECK (Title <> N'Satin alma siparisi onaylandi')
+            """);
+        using var failed = await client.PostAsync(approvePath, null);
+        Assert.Equal(System.Net.HttpStatusCode.InternalServerError, failed.StatusCode);
+        using var draft = JsonDocument.Parse(await client.GetStringAsync($"/api/purchase-orders/{orderId}"));
+        Assert.Equal(1, draft.RootElement.GetProperty("status").GetInt32());
+        using var emptyStock = JsonDocument.Parse(await client.GetStringAsync(balancePath));
+        Assert.Empty(emptyStock.RootElement.EnumerateArray());
+        using var unchanged = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(0m, unchanged.RootElement.GetProperty("currentBalance").GetDecimal());
+
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE UserNotifications DROP CONSTRAINT CK_TestRejectPurchaseApproval");
+        using var retry = await client.PostAsync(approvePath, null);
+        retry.EnsureSuccessStatusCode();
+        using var stock = JsonDocument.Parse(await client.GetStringAsync(balancePath));
+        var quantities = stock.RootElement.EnumerateArray().ToDictionary(
+            row => row.GetProperty("productId").GetGuid(), row => row.GetProperty("balance").GetDecimal());
+        Assert.Equal(10m, quantities[productId]);
+        Assert.Equal(3m, quantities[secondProductId]);
+        using var updated = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(-80m, updated.RootElement.GetProperty("currentBalance").GetDecimal());
+    }
+
+    [Fact]
     public async Task PurchaseRecommendationIncludesLeadTimeAndDeductsDraftSupply()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

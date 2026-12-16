@@ -29,29 +29,25 @@ public sealed class ApprovePurchaseOrderCommandHandler(
         var supplierCari = await cariAccountRepository.GetByIdAsync(order.SupplierCariAccountId, cancellationToken)
             ?? throw new NotFoundException("Supplier cari account not found.");
 
-        foreach (var item in order.Items)
+        var approvedAtUtc = DateTime.UtcNow;
+        await stockMovementRepository.AddRangeAsync(order.Items.Select(item => new StockMovement
         {
-            var movement = new StockMovement
-            {
-                WarehouseId = order.WarehouseId,
-                ProductId = item.ProductId,
-                Type = StockMovementType.In,
-                Reason = StockMovementReason.PurchaseApproval,
-                Quantity = item.Quantity,
-                UnitPrice = item.UnitPrice,
-                ReferenceNo = order.OrderNo,
-                MovementDateUtc = DateTime.UtcNow
-            };
-
-            await stockMovementRepository.AddAsync(movement, cancellationToken);
-        }
+            WarehouseId = order.WarehouseId,
+            ProductId = item.ProductId,
+            Type = StockMovementType.In,
+            Reason = StockMovementReason.PurchaseApproval,
+            Quantity = item.Quantity,
+            UnitPrice = item.UnitPrice,
+            ReferenceNo = order.OrderNo,
+            MovementDateUtc = approvedAtUtc
+        }), cancellationToken);
 
         var total = order.Items.Sum(x => x.Quantity * x.UnitPrice);
         supplierCari.CurrentBalance -= total;
         await cariAccountRepository.UpdateAsync(supplierCari, cancellationToken);
 
         order.Status = OrderStatus.Approved;
-        order.ApprovedAtUtc = DateTime.UtcNow;
+        order.ApprovedAtUtc = approvedAtUtc;
         order.ApprovedByUserId = request.ApprovedByUserId;
         order.ApprovedByUserName = NormalizeText(request.ApprovedByUserName, 100);
         order.CancelledAtUtc = null;
