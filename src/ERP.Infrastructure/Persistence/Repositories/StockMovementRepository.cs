@@ -1,5 +1,6 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Domain.Entities;
+using ERP.Application.Features.StockMovements.Queries.GetStockMovements;
 using ERP.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,6 +13,12 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
     public StockMovementRepository(ErpDbContext dbContext) : base(dbContext)
     {
         _dbContext = dbContext;
+    }
+
+    public async Task<IReadOnlyList<StockMovementDto>> SearchAsync(GetStockMovementsQuery request, CancellationToken cancellationToken)
+    {
+        return await GetStockMovementsQueryHandler.BuildQuery(_dbContext.StockMovements.AsNoTracking(), request)
+            .ToListAsync(cancellationToken);
     }
 
     public async Task<decimal> GetCurrentQuantityAsync(Guid warehouseId, Guid productId, CancellationToken cancellationToken = default)

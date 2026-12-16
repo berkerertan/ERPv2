@@ -1,9 +1,11 @@
-﻿using ERP.Domain.Entities;
+using ERP.Domain.Entities;
+using ERP.Application.Features.StockMovements.Queries.GetStockMovements;
 
 namespace ERP.Application.Abstractions.Persistence;
 
 public interface IStockMovementRepository : IRepository<StockMovement>
 {
+    Task<IReadOnlyList<StockMovementDto>> SearchAsync(GetStockMovementsQuery request, CancellationToken cancellationToken);
     Task<decimal> GetCurrentQuantityAsync(Guid warehouseId, Guid productId, CancellationToken cancellationToken = default);
     Task<Dictionary<Guid, decimal>> GetLatePostedQuantitiesAsync(Guid warehouseId, Guid[] productIds,
         Guid sessionId, DateTime completedAtUtc, CancellationToken cancellationToken);

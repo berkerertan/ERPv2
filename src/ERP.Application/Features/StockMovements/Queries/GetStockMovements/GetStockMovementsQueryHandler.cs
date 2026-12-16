@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Domain.Entities;
 using MediatR;
 
@@ -7,15 +7,15 @@ namespace ERP.Application.Features.StockMovements.Queries.GetStockMovements;
 public sealed class GetStockMovementsQueryHandler(IStockMovementRepository stockMovementRepository)
     : IRequestHandler<GetStockMovementsQuery, IReadOnlyList<StockMovementDto>>
 {
-    public async Task<IReadOnlyList<StockMovementDto>> Handle(GetStockMovementsQuery request, CancellationToken cancellationToken)
-    {
-        var movements = await stockMovementRepository.GetAllAsync(cancellationToken);
-        IEnumerable<StockMovement> query = movements;
+    public Task<IReadOnlyList<StockMovementDto>> Handle(GetStockMovementsQuery request, CancellationToken cancellationToken) =>
+        stockMovementRepository.SearchAsync(request, cancellationToken);
 
+    public static IQueryable<StockMovementDto> BuildQuery(IQueryable<StockMovement> query, GetStockMovementsQuery request)
+    {
         if (!string.IsNullOrWhiteSpace(request.Search))
         {
-            var search = request.Search.Trim();
-            query = query.Where(x => x.ReferenceNo != null && x.ReferenceNo.Contains(search, StringComparison.OrdinalIgnoreCase));
+            var search = request.Search.Trim().ToUpperInvariant();
+            query = query.Where(x => x.ReferenceNo != null && x.ReferenceNo.ToUpper().Contains(search));
         }
 
         if (request.WarehouseId.HasValue)
@@ -49,14 +49,17 @@ public sealed class GetStockMovementsQueryHandler(IStockMovementRepository stock
         }
 
         query = string.Equals(request.SortDir, "asc", StringComparison.OrdinalIgnoreCase)
-            ? query.OrderBy(x => x.MovementDateUtc)
-            : query.OrderByDescending(x => x.MovementDateUtc);
+            ? query.OrderBy(x => x.MovementDateUtc).ThenBy(x => x.Id)
+            : query.OrderByDescending(x => x.MovementDateUtc).ThenByDescending(x => x.Id);
 
         var page = request.Page <= 0 ? 1 : request.Page;
         var pageSize = request.PageSize <= 0 ? 50 : Math.Min(request.PageSize, 200);
 
+        var offset = (long)(page - 1) * pageSize;
+        if (offset > int.MaxValue) query = query.Where(_ => false);
+
         return query
-            .Skip((page - 1) * pageSize)
+            .Skip((int)Math.Min(offset, int.MaxValue))
             .Take(pageSize)
             .Select(x => new StockMovementDto(
                 x.Id,
@@ -69,7 +72,6 @@ public sealed class GetStockMovementsQueryHandler(IStockMovementRepository stock
                 x.Quantity,
                 x.UnitPrice,
                 x.MovementDateUtc,
-                x.ReferenceNo))
-            .ToList();
+                x.ReferenceNo));
     }
 }

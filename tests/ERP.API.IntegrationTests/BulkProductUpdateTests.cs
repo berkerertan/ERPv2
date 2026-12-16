@@ -514,6 +514,16 @@ public sealed class BulkProductUpdateTests
                 x.GetProperty("balance").GetDecimal() >= 10m);
 
         Assert.True(hasFirstProductBalance);
+        var movementList = $"/api/stock-movements?warehouseId={warehouseId}&q=bulk-stock&pageSize=1";
+        using var firstPage = JsonDocument.Parse(await client.GetStringAsync(movementList + "&page=1"));
+        using var secondPage = JsonDocument.Parse(await client.GetStringAsync(movementList + "&page=2"));
+        var firstMovement = Assert.Single(firstPage.RootElement.EnumerateArray());
+        var secondMovement = Assert.Single(secondPage.RootElement.EnumerateArray());
+        Assert.NotEqual(firstMovement.GetProperty("id").GetGuid(), secondMovement.GetProperty("id").GetGuid());
+        using var filtered = JsonDocument.Parse(await client.GetStringAsync(movementList + $"&productId={firstProductId}"));
+        Assert.Equal(firstProductId, Assert.Single(filtered.RootElement.EnumerateArray()).GetProperty("productId").GetGuid());
+        using var outside = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements?page=2147483647&pageSize=200"));
+        Assert.Empty(outside.RootElement.EnumerateArray());
     }
 
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)
