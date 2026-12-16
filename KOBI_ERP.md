@@ -20,3 +20,20 @@ Bir toptancı veya perakendeci eski cari kartlarını taşıyabilmeli, teklifi s
 - Logo GO Wings sipariş açığını satın alma ile ilişkilendiriyor. Logo İşbaşı Excel ile stok taşımayı destekliyor. [GO Wings broşürü](https://cdn.logo.com.tr/files/logocomtr/Uploads/Documents/logo-go-wings-tanitim-brosuru-tr.pdf) · [İşbaşı stok takibi](https://isbasi.com/stok-takibi)
 - Bir toptan/perakende kullanıcısı çoklu depoya, geçmiş tarihli hareketlerin sayımla ilişkisine ve benzer isimle açılan stok kartlarına dikkat çekiyor. Bu tekil deneyim sayım regresyon senaryosu için dayanak sağlıyor. [DonanımHaber karşılaştırması](https://forum.donanimhaber.com/parasut-bizimhesap-karsilastirmasi--141932454)
 - Şikayetvar'daki bildirimlerde müşteri ve tedarikçi listesi aktarımı, cari ekstre ve yoğun dönemde belge işlemlerinin aksaması anlatılıyor. Bunlar sıklığı ölçülmemiş kullanıcı beyanları. [Aktarım bildirimleri](https://www.sikayetvar.com/logo-isbasi) · [Belge işlemleri bildirimi](https://www.sikayetvar.com/logo-isbasi/logo-isbasi-modullerindeki-kesintisiz-sorunlar-ve-destek-eksikligi-is-akisini-aksatiyor)
+## DİA ve Logo ile iş akışı karşılaştırması
+
+DİA'nın çözüm kataloğu e-Dönüşüm, e-Banka, dış ticaret, saha satış, teknik servis, B2B/B2C, mağaza, restoran ve otel süreçlerini de kapsıyor. Logo Tiger Wings Enterprise üretim kapasitesi, rota planlama ve kalite kontrolü ERP ile bütünleştiriyor. Logo ürün ailesinde WMS, CRM, iş akışları ve iş analitiği ayrı çözümler olarak da sunuluyor. [DİA çözümleri](https://www.dia.com.tr/cozumler/) · [Logo Tiger Wings Enterprise](https://www.logo.com.tr/urun/logo-tiger-wings-enterprise) · [Logo üretim planlama rehberi](https://cdn.logo.com.tr/files/logocomtr/Uploads/Documents/ERP_uretim_planlama_surecleri_21.08.2023.pdf)
+
+| Alan | Kapsamı doğrulayacak senaryo |
+| --- | --- |
+| Sipariş ve WMS | Aynı stok için eşzamanlı rezervasyon, lot ve raf bazında toplama, kısmi sevk, iade ve izlenebilirlik |
+| Üretim ve kalite | Çok seviyeli reçeteyi patlatmak, malzeme ve kapasite açığını zamanlamak, uygunsuz partiyi karantinaya almak ve gerçek maliyeti karşılaştırmak |
+| Finans ve dış ticaret | Banka hareketi, ön ödeme ve faturayı aynı işlemle ilişkilendirmek, kur farkı ve ithalat maliyetini belge satırlarına dağıtmak |
+| e-Dönüşüm | e-Fatura, e-Arşiv ve e-İrsaliyeyi test entegratöründe yaşam döngüsüyle doğrulamak, e-Defter, e-Mutabakat ve diğer belge türlerini ayrı senaryolarla izlemek |
+| İK ve sabit kıymet | Puantajdan bordro dönemine ilerlemek, tutarları bağımsız örnekle karşılaştırmak ve yetkili kullanıcıyla muhasebeye aktarmak |
+| CRM, saha ve servis | Fırsattan satışa ilerlemek, mobil siparişi eşitlemek, seri numarasıyla garanti ve servis geçmişini izlemek |
+| B2B, B2C ve pazaryeri | Sipariş ve iade tekrarlarında tek işlem üretmek, kanal stoklarını uzlaştırmak ve işlem hatasını kullanıcıya göstermek |
+| Proje, iş zekâsı ve otomasyon | Proje maliyetini kaynak fişlerine kadar açmak, bir onay kuralını yetkiyle çalıştırmak ve sonucu raporlamak |
+| Sektörel operasyon | Mağaza vardiya kapanışı, restoran masa ve adisyon akışı, otel rezervasyonundan hesap kapanışına kadar ayrı doğrulamalar |
+
+Her akış için gerçek API ve kalıcı veri, firma izolasyonu, rol sınırı, denetim kaydı, hata ve tekrar deneme senaryoları ile normal kullanıcı ekranı doğrulanır. Performans karşılaştırmasında veri hacmi, eşzamanlı kullanıcı sayısı ve p95 süreleri birlikte kaydedilir. Kullanım kolaylığı için başlangıç ve bitiş adımları aynı uçtan uca senaryoda ölçülür. Tablo geliştirme kapsamını gösterir ve senaryoların tamamlanma kanıtı test sonuçlarında tutulur.
