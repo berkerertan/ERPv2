@@ -653,6 +653,55 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task PurchaseRecommendationIncludesLeadTimeAndDeductsDraftSupply()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var warehouseId = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var productId = await CreateProductAsync(client, "LEAD-01", "Tedarik süreli ürün");
+        async Task<Guid> CreateCari(string code, int type, int supplierLeadTimeDays = 0)
+        {
+            using var response = await client.PostAsJsonAsync("/api/cari-accounts", new { code, name = code, type, supplierLeadTimeDays });
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+
+        var supplierCariAccountId = await CreateCari("LEAD-SUP", 2, 5);
+        var customerCariAccountId = await CreateCari("LEAD-BUY", 1);
+        Task<HttpResponseMessage> Purchase(string orderNo, int quantity) => client.PostAsJsonAsync("/api/purchase-orders", new
+        {
+            orderNo, warehouseId, supplierCariAccountId, items = new[] { new { productId, quantity, unitPrice = 5 } }
+        });
+        using var purchase = await Purchase("LEAD-PO-1", 170);
+        purchase.EnsureSuccessStatusCode();
+        var purchaseId = await DeserializeGuidAsync(purchase);
+        (await client.PostAsync($"/api/purchase-orders/{purchaseId}/approve", null)).EnsureSuccessStatusCode();
+
+        using var sale = await client.PostAsJsonAsync("/api/sales-orders", new
+        {
+            orderNo = "LEAD-SO", warehouseId, customerCariAccountId,
+            items = new[] { new { productId, quantity = 70, unitPrice = 10 } }
+        });
+        sale.EnsureSuccessStatusCode();
+        var saleId = await DeserializeGuidAsync(sale);
+        (await client.PostAsync($"/api/sales-orders/{saleId}/approve", null)).EnsureSuccessStatusCode();
+
+        var path = $"/api/purchase-orders/recommendations?warehouseId={warehouseId}&analysisDays=7&coverageDays=7";
+        using var recommendation = JsonDocument.Parse(await client.GetStringAsync(path));
+        var item = Assert.Single(recommendation.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal(100m, item.GetProperty("onHandQuantity").GetDecimal());
+        Assert.Equal(12, item.GetProperty("planningDays").GetInt32());
+        Assert.Equal(120m, item.GetProperty("targetStockLevel").GetDecimal());
+        Assert.Equal(20m, item.GetProperty("recommendedOrderQuantity").GetDecimal());
+
+        using var draft = await Purchase("LEAD-PO-2", 20);
+        draft.EnsureSuccessStatusCode();
+        using var covered = JsonDocument.Parse(await client.GetStringAsync(path));
+        Assert.Empty(covered.RootElement.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
     public async Task ProductDefaultWarehouseMustBelongToTheProductTenant()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

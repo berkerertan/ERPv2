@@ -39,14 +39,8 @@ public sealed class GetPurchaseRecommendationsQueryHandler(
             .ToDictionary(x => x.Id);
         var salesOrders = await salesOrderRepository.GetAllWithItemsAsync(cancellationToken);
         var purchaseOrders = await purchaseOrderRepository.GetAllWithItemsAsync(cancellationToken);
-        var stockMovements = await stockMovementRepository.GetAllAsync(cancellationToken);
-
-        var onHandByProduct = stockMovements
-            .Where(x => x.WarehouseId == request.WarehouseId)
-            .GroupBy(x => x.ProductId)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Sum(x => x.Type == StockMovementType.In ? x.Quantity : -x.Quantity));
+        var balances = await stockMovementRepository.GetBalancesAsync(request.WarehouseId, cancellationToken);
+        var onHandByProduct = balances.ToDictionary(x => x.ProductId, x => x.Quantity);
 
         var salesByProduct = salesOrders
             .Where(x =>
@@ -98,20 +92,10 @@ public sealed class GetPurchaseRecommendationsQueryHandler(
             var criticalLevel = Math.Max(0m, product.CriticalStockLevel);
             var minimumLevel = Math.Max(0m, product.MinimumStockLevel ?? 0m);
             var floorLevel = Math.Max(criticalLevel, minimumLevel);
-            var dynamicTarget = Math.Max(floorLevel, averageDailySales * coverageDays);
             decimal? maximumLevel = product.MaximumStockLevel.HasValue && product.MaximumStockLevel.Value > 0m
                 ? product.MaximumStockLevel.Value
                 : null;
-            var targetLevel = maximumLevel.HasValue
-                ? Math.Max(floorLevel, Math.Min(dynamicTarget, maximumLevel.Value))
-                : dynamicTarget;
-
             var availableQuantity = RoundQty(onHand + incomingDraft);
-            var shortage = targetLevel - availableQuantity;
-            if (shortage <= 0)
-            {
-                continue;
-            }
 
             latestApprovedPurchaseByProduct.TryGetValue(product.Id, out var latestPurchase);
             var suggestedSupplierId = latestPurchase?.SupplierCariAccountId;
@@ -135,10 +119,10 @@ public sealed class GetPurchaseRecommendationsQueryHandler(
 
             var planningDays = coverageDays + supplierLeadTimeDays;
             var leadTimeTarget = Math.Max(floorLevel, averageDailySales * planningDays);
-            targetLevel = maximumLevel.HasValue
+            var targetLevel = maximumLevel.HasValue
                 ? Math.Max(floorLevel, Math.Min(leadTimeTarget, maximumLevel.Value))
                 : leadTimeTarget;
-            shortage = targetLevel - availableQuantity;
+            var shortage = targetLevel - availableQuantity;
             if (shortage <= 0)
             {
                 continue;
