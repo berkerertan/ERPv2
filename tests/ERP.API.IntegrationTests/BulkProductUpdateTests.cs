@@ -720,6 +720,8 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         using var reversed = JsonDocument.Parse(await client.GetStringAsync(receipts));
         Assert.Equal(6m, Assert.Single(reversed.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("received").GetDecimal());
         Assert.Equal(JsonValueKind.String, reversed.RootElement.GetProperty("history")[1].GetProperty("reversedAtUtc").ValueKind);
+        Assert.Equal("demo", reversed.RootElement.GetProperty("history")[1].GetProperty("receivedByUserName").GetString());
+        Assert.Equal("demo", reversed.RootElement.GetProperty("history")[1].GetProperty("reversedByUserName").GetString());
         using var reduced = JsonDocument.Parse(await client.GetStringAsync(balancePath));
         Assert.Equal(6m, Assert.Single(reduced.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
         using var adjustedDebt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));

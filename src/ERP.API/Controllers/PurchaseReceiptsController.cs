@@ -1,5 +1,7 @@
 using System.Data;
+using System.Security.Claims;
 using ERP.API.Common;
+using ERP.Application.Abstractions.Auditing;
 using ERP.Domain.Entities;
 using ERP.Domain.Enums;
 using ERP.Infrastructure.Persistence;
@@ -12,12 +14,16 @@ namespace ERP.API.Controllers;
 [ApiController]
 [Route("api/purchase-orders/{orderId:guid}/receipts")]
 [RequirePolicy("TierUserOrAdmin")]
-public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
+public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivityService activity) : ControllerBase
 {
+    private const string ReceiveAction = "RECEIVE";
+    private const string ReverseAction = "REVERSE";
+
     public sealed record ReceiptLine(Guid OrderLineId, decimal Quantity);
     public sealed record ReceiptRequest(Guid RequestId, IReadOnlyList<ReceiptLine> Lines);
     public sealed record PostedReceiptLine(Guid OrderLineId, Guid ProductId, decimal Quantity, decimal UnitPrice);
-    public sealed record PostedReceipt(Guid Id, DateTime ReceivedAtUtc, DateTime? ReversedAtUtc, IReadOnlyList<PostedReceiptLine> Lines);
+    public sealed record PostedReceipt(Guid Id, DateTime ReceivedAtUtc, DateTime? ReversedAtUtc,
+        IReadOnlyList<PostedReceiptLine> Lines, string? ReceivedByUserName, string? ReversedByUserName);
 
     [HttpGet]
     public async Task<IActionResult> Get(Guid orderId, CancellationToken token)
@@ -43,10 +49,20 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
             var reversals = movements.Where(row => row.Type == StockMovementType.Out)
                 .GroupBy(row => row.ReceiptId)
                 .ToDictionary(group => group.Key, group => DateTime.SpecifyKind(group.Min(row => row.MovementDateUtc), DateTimeKind.Utc));
+            var prefix = ReceiptAuditPrefix(orderId);
+            var auditRows = await db.SystemActivityLogs.AsNoTracking()
+                .Where(row => row.TenantAccountId == order.TenantAccountId && row.Path.StartsWith(prefix) &&
+                    (row.HttpMethod == ReceiveAction || row.HttpMethod == ReverseAction))
+                .Select(row => new { row.Path, row.HttpMethod, row.UserName, row.OccurredAtUtc })
+                .ToListAsync(token);
+            var actors = auditRows.GroupBy(row => (row.Path, row.HttpMethod)).ToDictionary(
+                group => group.Key, group => group.OrderByDescending(row => row.OccurredAtUtc).First().UserName);
             history = movements.Where(row => row.Type == StockMovementType.In).GroupBy(row => row.ReceiptId)
                 .Select(group => new PostedReceipt(group.Key, DateTime.SpecifyKind(group.Min(row => row.MovementDateUtc), DateTimeKind.Utc),
                     reversals.TryGetValue(group.Key, out var reversedAt) ? reversedAt : null,
-                    group.Select(row => row.Line).OrderBy(line => line.OrderLineId).ToList()))
+                    group.Select(row => row.Line).OrderBy(line => line.OrderLineId).ToList(),
+                    actors.GetValueOrDefault((prefix + group.Key, ReceiveAction)),
+                    actors.GetValueOrDefault((prefix + group.Key, ReverseAction))))
                 .OrderByDescending(receipt => receipt.ReceivedAtUtc)
                 .ThenBy(receipt => receipt.Id)
                 .ToList();
@@ -135,6 +151,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
 
             supplier.CurrentBalance -= ReceivedValue(order) - previousValue;
             await db.SaveChangesAsync(token);
+            await LogReceipt(order, request.RequestId, ReceiveAction, "Mal kabulü kaydedildi.", token);
             await transaction.CommitAsync(token);
             return Ok(request.RequestId);
         }
@@ -207,6 +224,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
 
             supplier.CurrentBalance += previousValue - ReceivedValue(order);
             await db.SaveChangesAsync(token);
+            await LogReceipt(order, receiptId, ReverseAction, "Mal kabulü geri alındı.", token);
             await transaction.CommitAsync(token);
             return NoContent();
         }
@@ -219,6 +237,15 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
             db.ChangeTracker.Clear();
         }
     }
+
+    private Task LogReceipt(PurchaseOrder order, Guid receiptId, string action, string description, CancellationToken token)
+    {
+        var userId = Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? (Guid?)id : null;
+        return activity.LogAsync(new BusinessActivityLogEntry(order.TenantAccountId, userId,
+            User.Identity?.Name, action, ReceiptAuditPrefix(order.Id) + receiptId, $"{order.OrderNo}: {description}"), token);
+    }
+
+    private static string ReceiptAuditPrefix(Guid orderId) => $"/purchase-orders/{orderId}/receipts/";
 
     private static decimal ReceivedValue(PurchaseOrder order) =>
         decimal.Round(order.Items.Sum(item => item.ReceivedQuantity * item.UnitPrice), 2, MidpointRounding.AwayFromZero);
