@@ -306,6 +306,9 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             supplied.DistinctBy(line => line.OrderLineId).Count() != supplied.Count ||
             !string.Equals(request.Currency?.Trim(), "TRY", StringComparison.OrdinalIgnoreCase)))
             return BadRequest("Karşılaştırma için her mal kabulü kalemini geçerli miktar ve TL birim fiyatıyla bir kez girin.");
+        if (request.SupplierTotals is { } totals && (request.SupplierLines is null ||
+            new[] { totals.Subtotal, totals.TaxTotal, totals.GrandTotal }.Any(amount => amount < 0 || decimal.Round(amount, 2) != amount)))
+            return BadRequest("Belge toplamları için mal kabulü kalemlerini ve iki ondalığa kadar geçerli TL tutarlarını girin.");
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var order = await dbContext.PurchaseOrders
             .Include(x => x.Items)
@@ -404,7 +407,16 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             Notes = request.Notes
         };
 
-        invoice.Items = BuildItemsFromOrder(invoice.Id, lines, products, x => x.ProductId, x => x.Quantity, x => x.UnitPrice, out var subtotal, out var taxTotal, out var discountTotal, out var grandTotal);
+        invoice.Items = BuildItemsFromOrder(invoice.Id, lines, products, x => x.ProductId, x => x.Quantity, x => x.UnitPrice,
+            out var subtotal, out var taxTotal, out var discountTotal, out var grandTotal,
+            receiptId.HasValue ? product => product.PurchaseVatRate ?? 0m : null);
+        var expectedTotals = new SupplierInvoiceTotals(subtotal, taxTotal, grandTotal);
+        if (request.SupplierTotals is { } reportedTotals && reportedTotals != expectedTotals)
+            return Conflict(new
+            {
+                detail = "Fatura toplamları mal kabulünden hesaplanan tutarlarla eşleşmiyor.",
+                expectedTotals
+            });
         invoice.Subtotal = subtotal;
         invoice.TaxTotal = taxTotal;
         invoice.DiscountTotal = discountTotal;
@@ -715,7 +727,8 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
         out decimal subtotal,
         out decimal taxTotal,
         out decimal discountTotal,
-        out decimal grandTotal)
+        out decimal grandTotal,
+        Func<Product, decimal>? selectTaxRate = null)
     {
         var createdItems = new List<InvoiceItem>();
         subtotal = 0m;
@@ -731,9 +744,13 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
 
             var product = products[productId];
             var gross = quantity * unitPrice;
-            var lineTotal = Math.Round(gross, 2);
+            var net = Math.Round(gross, 2);
+            var taxRate = selectTaxRate?.Invoke(product) ?? 0m;
+            var taxAmount = Math.Round(net * taxRate / 100m, 2);
+            var lineTotal = net + taxAmount;
 
-            subtotal += lineTotal;
+            subtotal += net;
+            taxTotal += taxAmount;
             grandTotal += lineTotal;
 
             createdItems.Add(new InvoiceItem
@@ -747,14 +764,13 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
                 UnitPrice = unitPrice,
                 DiscountRate = 0m,
                 DiscountAmount = 0m,
-                TaxRate = 0m,
-                TaxAmount = 0m,
+                TaxRate = taxRate,
+                TaxAmount = taxAmount,
                 LineTotal = lineTotal
             });
         }
 
         subtotal = Math.Round(subtotal, 2);
-        taxTotal = 0m;
         discountTotal = 0m;
         grandTotal = Math.Round(grandTotal, 2);
 

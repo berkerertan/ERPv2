@@ -659,7 +659,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
         var warehouseId = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
-        var productId = await CreateProductAsync(client, "RCV-P", "Palet");
+        var productId = await CreateProductAsync(client, "RCV-P", "Palet", purchaseVatRate: 20m);
         using var supplier = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "RCV-S", name = "Tedarikçi", type = 2 });
         supplier.EnsureSuccessStatusCode();
         var supplierCariAccountId = await DeserializeGuidAsync(supplier);
@@ -708,12 +708,26 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(3m, difference.GetProperty("invoicedQuantity").GetDecimal());
         Assert.Equal(5m, difference.GetProperty("expectedUnitPrice").GetDecimal());
         Assert.Equal(6m, difference.GetProperty("invoicedUnitPrice").GetDecimal());
-        using var partialInvoice = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}",
-            invoiceRequest with { supplierLines = new[] { new { orderLineId, quantity = 4m, unitPrice = 5m } } });
+        var matchedLines = new[] { new { orderLineId, quantity = 4m, unitPrice = 5m } };
+        using var totalsMismatch = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new
+        {
+            invoiceRequest.invoiceNumber, supplierLines = matchedLines,
+            supplierTotals = new { subtotal = 20m, taxTotal = 3m, grandTotal = 23m }
+        });
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, totalsMismatch.StatusCode);
+        using var totals = JsonDocument.Parse(await totalsMismatch.Content.ReadAsStringAsync());
+        Assert.Equal(4m, totals.RootElement.GetProperty("expectedTotals").GetProperty("taxTotal").GetDecimal());
+        using var partialInvoice = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new
+        {
+            invoiceRequest.invoiceNumber, supplierLines = matchedLines,
+            supplierTotals = new { subtotal = 20m, taxTotal = 4m, grandTotal = 24m }
+        });
         Assert.Equal(System.Net.HttpStatusCode.Created, partialInvoice.StatusCode);
         using var invoice = JsonDocument.Parse(await partialInvoice.Content.ReadAsStringAsync());
         Assert.Equal(key, invoice.RootElement.GetProperty("purchaseReceiptId").GetGuid());
         Assert.Equal(20m, invoice.RootElement.GetProperty("subtotal").GetDecimal());
+        Assert.Equal(4m, invoice.RootElement.GetProperty("taxTotal").GetDecimal());
+        Assert.Equal(24m, invoice.RootElement.GetProperty("grandTotal").GetDecimal());
         var partialInvoiceId = invoice.RootElement.GetProperty("id").GetGuid();
         Assert.Equal(System.Net.HttpStatusCode.Conflict,
             (await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new { invoiceNumber = "RCV-INV-DUP" })).StatusCode);
@@ -967,13 +981,14 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     private static async Task<Guid> CreateProductAsync(HttpClient client, string code, string name,
-        Guid? defaultWarehouseId = null, bool isActive = true)
+        Guid? defaultWarehouseId = null, bool isActive = true, decimal? purchaseVatRate = null)
     {
         var response = await client.PostAsJsonAsync("/api/products", new
         {
             code,
             name,
             defaultWarehouseId,
+            purchaseVatRate,
             isActive,
             unit = "EA",
             category = "Bulk",

@@ -3,6 +3,7 @@
 namespace ERP.API.Contracts.Invoices;
 
 public sealed record SupplierInvoiceLineRequest(Guid OrderLineId, decimal Quantity, decimal UnitPrice);
+public sealed record SupplierInvoiceTotals(decimal Subtotal, decimal TaxTotal, decimal GrandTotal);
 
 public sealed class CreateInvoiceFromOrderRequest
 {
@@ -14,4 +15,5 @@ public sealed class CreateInvoiceFromOrderRequest
     public string Currency { get; init; } = "TRY";
     public string? Notes { get; init; }
     public IReadOnlyList<SupplierInvoiceLineRequest>? SupplierLines { get; init; }
+    public SupplierInvoiceTotals? SupplierTotals { get; init; }
 }
