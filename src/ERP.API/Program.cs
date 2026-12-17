@@ -481,6 +481,11 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                         ON StockMovements(TenantAccountId, PurchaseReceiptId, PurchaseOrderItemId) WHERE PurchaseReceiptId IS NOT NULL;
                     """);
             }
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_StockMovements_TenantAccountId_PurchaseReceiptId_PurchaseOrderItemId_Type
+                    ON StockMovements(TenantAccountId, PurchaseReceiptId, PurchaseOrderItemId, Type) WHERE PurchaseReceiptId IS NOT NULL;
+                DROP INDEX IF EXISTS IX_StockMovements_TenantAccountId_PurchaseReceiptId_PurchaseOrderItemId;
+                """);
             await transaction.CommitAsync();
             return;
         }

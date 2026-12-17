@@ -17,7 +17,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
     public sealed record ReceiptLine(Guid OrderLineId, decimal Quantity);
     public sealed record ReceiptRequest(Guid RequestId, IReadOnlyList<ReceiptLine> Lines);
     public sealed record PostedReceiptLine(Guid OrderLineId, Guid ProductId, decimal Quantity, decimal UnitPrice);
-    public sealed record PostedReceipt(Guid Id, DateTime ReceivedAtUtc, IReadOnlyList<PostedReceiptLine> Lines);
+    public sealed record PostedReceipt(Guid Id, DateTime ReceivedAtUtc, DateTime? ReversedAtUtc, IReadOnlyList<PostedReceiptLine> Lines);
 
     [HttpGet]
     public async Task<IActionResult> Get(Guid orderId, CancellationToken token)
@@ -36,18 +36,23 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
                                    select new
                                    {
                                        ReceiptId = movement.PurchaseReceiptId!.Value,
+                                       movement.Type,
                                        movement.MovementDateUtc,
                                        Line = new PostedReceiptLine(line.Id, movement.ProductId, movement.Quantity, movement.UnitPrice)
                                    }).ToListAsync(token);
-            history = movements.GroupBy(row => row.ReceiptId)
+            var reversals = movements.Where(row => row.Type == StockMovementType.Out)
+                .GroupBy(row => row.ReceiptId)
+                .ToDictionary(group => group.Key, group => DateTime.SpecifyKind(group.Min(row => row.MovementDateUtc), DateTimeKind.Utc));
+            history = movements.Where(row => row.Type == StockMovementType.In).GroupBy(row => row.ReceiptId)
                 .Select(group => new PostedReceipt(group.Key, DateTime.SpecifyKind(group.Min(row => row.MovementDateUtc), DateTimeKind.Utc),
+                    reversals.TryGetValue(group.Key, out var reversedAt) ? reversedAt : null,
                     group.Select(row => row.Line).OrderBy(line => line.OrderLineId).ToList()))
                 .OrderByDescending(receipt => receipt.ReceivedAtUtc)
                 .ThenBy(receipt => receipt.Id)
                 .ToList();
         }
 
-        var receivedByLine = history.SelectMany(receipt => receipt.Lines)
+        var receivedByLine = history.Where(receipt => !receipt.ReversedAtUtc.HasValue).SelectMany(receipt => receipt.Lines)
             .GroupBy(line => line.OrderLineId)
             .ToDictionary(lines => lines.Key, lines => lines.Sum(line => line.Quantity));
 
@@ -87,7 +92,8 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
                 return BadRequest("Mal kabulü satırları bu siparişe ait olmalıdır.");
 
             var prior = await db.StockMovements.AsNoTracking()
-                .Where(x => x.TenantAccountId == order.TenantAccountId && x.PurchaseReceiptId == request.RequestId)
+                .Where(x => x.TenantAccountId == order.TenantAccountId && x.PurchaseReceiptId == request.RequestId &&
+                    x.Type == StockMovementType.In)
                 .ToListAsync(token);
             if (prior.Count > 0)
             {
@@ -104,9 +110,6 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
             var supplier = await db.CariAccounts.SingleOrDefaultAsync(x =>
                 x.Id == order.SupplierCariAccountId && x.TenantAccountId == order.TenantAccountId, token);
             if (supplier is null) return Conflict("Tedarikçi cari hesabı bulunamadı.");
-
-            static decimal ReceivedValue(PurchaseOrder order) =>
-                decimal.Round(order.Items.Sum(item => item.ReceivedQuantity * item.UnitPrice), 2, MidpointRounding.AwayFromZero);
 
             var previousValue = ReceivedValue(order);
             var now = DateTime.UtcNow;
@@ -144,4 +147,79 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
             db.ChangeTracker.Clear();
         }
     }
+
+    [HttpPost("{receiptId:guid}/reverse")]
+    public async Task<IActionResult> Reverse(Guid orderId, Guid receiptId, CancellationToken token)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        try
+        {
+            var order = await db.PurchaseOrders.Include(x => x.Items).SingleOrDefaultAsync(x => x.Id == orderId, token);
+            if (order is null) return NotFound();
+
+            var items = order.Items.ToDictionary(item => item.Id);
+            var itemIds = items.Keys.ToArray();
+            var movements = await db.StockMovements.AsNoTracking().Where(move =>
+                move.TenantAccountId == order.TenantAccountId && move.PurchaseReceiptId == receiptId &&
+                move.PurchaseOrderItemId.HasValue && itemIds.Contains(move.PurchaseOrderItemId.Value)).ToListAsync(token);
+            var received = movements.Where(move => move.Type == StockMovementType.In).ToList();
+            if (received.Count == 0) return NotFound();
+            if (movements.Any(move => move.Type == StockMovementType.Out)) return NoContent();
+            if (await db.Invoices.AnyAsync(invoice => invoice.PurchaseOrderId == orderId, token))
+                return Conflict("Faturaya bağlı mal kabulü geri alınamaz.");
+
+            var required = received.GroupBy(move => move.ProductId)
+                .ToDictionary(group => group.Key, group => group.Sum(move => move.Quantity));
+            var productIds = required.Keys.ToArray();
+            var balances = await db.StockMovements.Where(move => move.TenantAccountId == order.TenantAccountId &&
+                    move.WarehouseId == order.WarehouseId && productIds.Contains(move.ProductId))
+                .GroupBy(move => move.ProductId)
+                .Select(group => new { ProductId = group.Key, Quantity = group.Sum(move =>
+                    move.Type == StockMovementType.In ? move.Quantity : -move.Quantity) })
+                .ToDictionaryAsync(row => row.ProductId, row => row.Quantity, token);
+            if (required.Any(row => balances.GetValueOrDefault(row.Key) < row.Value))
+                return Conflict("Mal kabulünü geri almak için depoda yeterli stok yok.");
+
+            var supplier = await db.CariAccounts.SingleOrDefaultAsync(x =>
+                x.Id == order.SupplierCariAccountId && x.TenantAccountId == order.TenantAccountId, token);
+            if (supplier is null) return Conflict("Tedarikçi cari hesabı bulunamadı.");
+
+            var previousValue = ReceivedValue(order);
+            var now = DateTime.UtcNow;
+            foreach (var move in received)
+            {
+                items[move.PurchaseOrderItemId!.Value].ReceivedQuantity -= move.Quantity;
+                db.StockMovements.Add(new StockMovement
+                {
+                    TenantAccountId = order.TenantAccountId,
+                    PurchaseOrderItemId = move.PurchaseOrderItemId,
+                    PurchaseReceiptId = receiptId,
+                    WarehouseId = order.WarehouseId,
+                    ProductId = move.ProductId,
+                    Type = StockMovementType.Out,
+                    Reason = StockMovementReason.PurchaseReceiptReversal,
+                    Quantity = move.Quantity,
+                    UnitPrice = move.UnitPrice,
+                    ReferenceNo = order.OrderNo,
+                    MovementDateUtc = now
+                });
+            }
+
+            supplier.CurrentBalance += previousValue - ReceivedValue(order);
+            await db.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+            return NoContent();
+        }
+        catch (Exception exception) when (exception.GetBaseException() is SqlException { Number: 1205 })
+        {
+            return Conflict("Sipariş aynı anda güncellendi. Mal kabulünü geri almayı yeniden deneyin.");
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+        }
+    }
+
+    private static decimal ReceivedValue(PurchaseOrder order) =>
+        decimal.Round(order.Items.Sum(item => item.ReceivedQuantity * item.UnitPrice), 2, MidpointRounding.AwayFromZero);
 }

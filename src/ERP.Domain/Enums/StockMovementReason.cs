@@ -14,5 +14,6 @@ public enum StockMovementReason
     ReturnOut = 10,
     ProductionConsumption = 11,
     ProductionReceipt = 12,
-    ProductionWaste = 13
+    ProductionWaste = 13,
+    PurchaseReceiptReversal = 14
 }

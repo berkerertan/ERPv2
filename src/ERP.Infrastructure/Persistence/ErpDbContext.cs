@@ -605,7 +605,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasIndex(x => x.InventoryCountSessionId);
             builder.HasIndex(x => new { x.TenantAccountId, x.TransferRequestId, x.Reason })
                 .IsUnique().HasFilter("[TransferRequestId] IS NOT NULL");
-            builder.HasIndex(x => new { x.TenantAccountId, x.PurchaseReceiptId, x.PurchaseOrderItemId })
+            builder.HasIndex(x => new { x.TenantAccountId, x.PurchaseReceiptId, x.PurchaseOrderItemId, x.Type })
                 .IsUnique().HasFilter("[PurchaseReceiptId] IS NOT NULL");
             builder.HasOne<PurchaseOrderItem>().WithMany().HasForeignKey(x => x.PurchaseOrderItemId)
                 .OnDelete(DeleteBehavior.Restrict);

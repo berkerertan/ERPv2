@@ -669,7 +669,8 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
             items = new[] { new { productId, quantity = 10, unitPrice = 5 } }
         });
         order.EnsureSuccessStatusCode();
-        var path = $"/api/purchase-orders/{await DeserializeGuidAsync(order)}";
+        var orderId = await DeserializeGuidAsync(order);
+        var path = $"/api/purchase-orders/{orderId}";
         (await client.PostAsync(path + "/approve?receiveSeparately=true", null)).EnsureSuccessStatusCode();
         var receipts = path + "/receipts";
         using var initial = JsonDocument.Parse(await client.GetStringAsync(receipts));
@@ -707,6 +708,26 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(5m, firstReceipt.GetProperty("unitPrice").GetDecimal());
         using var debt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
         Assert.Equal(-50m, debt.RootElement.GetProperty("currentBalance").GetDecimal());
+
+        var reversePath = $"{receipts}/{key}/reverse";
+        Task<HttpResponseMessage> AdjustStock(int quantityDelta) => client.PostAsJsonAsync("/api/products/bulk-stock-update",
+            new { warehouseId, items = new[] { new { productId, quantityDelta, unitPrice = 5 } } });
+        (await AdjustStock(-7)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync(reversePath, null)).StatusCode);
+        (await AdjustStock(7)).EnsureSuccessStatusCode();
+        (await client.PostAsync(reversePath, null)).EnsureSuccessStatusCode();
+        (await client.PostAsync(reversePath, null)).EnsureSuccessStatusCode();
+        using var reversed = JsonDocument.Parse(await client.GetStringAsync(receipts));
+        Assert.Equal(6m, Assert.Single(reversed.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("received").GetDecimal());
+        Assert.Equal(JsonValueKind.String, reversed.RootElement.GetProperty("history")[1].GetProperty("reversedAtUtc").ValueKind);
+        using var reduced = JsonDocument.Parse(await client.GetStringAsync(balancePath));
+        Assert.Equal(6m, Assert.Single(reduced.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
+        using var adjustedDebt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(-30m, adjustedDebt.RootElement.GetProperty("currentBalance").GetDecimal());
+        (await Receive(key, 4)).EnsureSuccessStatusCode();
+        (await Receive(Guid.NewGuid(), 4)).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync($"/api/invoices/from-purchase-order/{orderId}", new { invoiceNumber = "RCV-INV-01" })).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync($"{receipts}/{finalKey}/reverse", null)).StatusCode);
     }
 
     [Fact]

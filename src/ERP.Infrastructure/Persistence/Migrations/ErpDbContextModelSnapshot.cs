@@ -3410,10 +3410,6 @@ namespace ERP.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("WarehouseId");
 
-                    b.HasIndex("TenantAccountId", "PurchaseReceiptId", "PurchaseOrderItemId")
-                        .IsUnique()
-                        .HasFilter("[PurchaseReceiptId] IS NOT NULL");
-
                     b.HasIndex("TenantAccountId", "ReversesTransferId", "Reason")
                         .IsUnique()
                         .HasFilter("[ReversesTransferId] IS NOT NULL");
@@ -3421,6 +3417,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantAccountId", "TransferRequestId", "Reason")
                         .IsUnique()
                         .HasFilter("[TransferRequestId] IS NOT NULL");
+
+                    b.HasIndex("TenantAccountId", "PurchaseReceiptId", "PurchaseOrderItemId", "Type")
+                        .IsUnique()
+                        .HasFilter("[PurchaseReceiptId] IS NOT NULL");
 
                     b.HasIndex("TenantAccountId", "WarehouseId", "ProductId", "MovementDateUtc");
 

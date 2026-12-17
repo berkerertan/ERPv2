@@ -297,6 +297,7 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
         [FromBody] CreateInvoiceFromOrderRequest request,
         CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var order = await dbContext.PurchaseOrders
             .Include(x => x.Items)
             .FirstOrDefaultAsync(x => x.Id == purchaseOrderId, cancellationToken);
@@ -360,10 +361,17 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
         invoice.DiscountTotal = discountTotal;
         invoice.GrandTotal = grandTotal;
 
-        dbContext.Invoices.Add(invoice);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return Created($"/api/invoices/{invoice.Id}", MapInvoice(invoice));
+        try
+        {
+            dbContext.Invoices.Add(invoice);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Created($"/api/invoices/{invoice.Id}", MapInvoice(invoice));
+        }
+        finally
+        {
+            dbContext.ChangeTracker.Clear();
+        }
     }
     [HttpPost("from-return/{returnId:guid}")]
     public async Task<ActionResult<InvoiceDto>> CreateFromReturn(Guid returnId,
