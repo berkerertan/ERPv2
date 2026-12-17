@@ -614,6 +614,13 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             if (string.IsNullOrWhiteSpace(invoice.InvoiceNumber))
                 return BadRequest("Kesinleştirmek için tedarikçi fatura numarası gereklidir.");
 
+            var matchingNumber = invoice.InvoiceNumber.Trim().ToUpperInvariant();
+            if (await dbContext.Invoices.AnyAsync(existing => existing.Id != id &&
+                existing.TenantAccountId == invoice.TenantAccountId && existing.CariAccountId == invoice.CariAccountId &&
+                existing.InvoiceCategory == InvoiceCategory.Alis && existing.Status == InvoiceStatus.Approved &&
+                existing.InvoiceNumber.Trim().ToUpper() == matchingNumber, token))
+                return Conflict("Bu tedarikçinin aynı numaralı alış faturası daha önce kesinleştirilmiş.");
+
             invoice.Status = InvoiceStatus.Approved;
             invoice.UpdatedAtUtc = DateTime.UtcNow;
             var userId = Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var actorId) ? (Guid?)actorId : null;

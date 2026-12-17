@@ -41,6 +41,37 @@ public sealed class InvoiceDetailEndpointsTests
     }
 
     [Fact]
+    public async Task PurchaseInvoiceNumberCanOnlyBeRecordedOncePerSupplier()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var productId = await CreateProductAsync(client, "DOC-1", "Stok kalemi");
+        var supplier = await CreateCariAsync(client, "DOC-S1", "Tedarikçi 1");
+        var otherSupplier = await CreateCariAsync(client, "DOC-S2", "Tedarikçi 2");
+        var first = await CreateInvoiceAsync(client, productId, supplier, "ABC-001", category: 3);
+        var duplicate = await CreateInvoiceAsync(client, productId, supplier, " abc-001 ", category: 3, invoiceType: 2);
+        var other = await CreateInvoiceAsync(client, productId, otherSupplier, "ABC-001", category: 3);
+
+        Task<HttpResponseMessage> Record(Guid id) => client.PostAsync($"/api/invoices/{id}/record-purchase", null);
+        var results = await Task.WhenAll(Record(first), Record(duplicate));
+        using var firstRequest = results[0];
+        using var secondRequest = results[1];
+        Assert.Single(results, response => response.StatusCode == HttpStatusCode.OK);
+        Assert.Single(results, response => response.StatusCode == HttpStatusCode.Conflict);
+
+        var blockedId = firstRequest.IsSuccessStatusCode ? duplicate : first;
+        using var retry = await Record(blockedId);
+        Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+        Assert.Contains("daha önce kesinleştirilmiş", await retry.Content.ReadAsStringAsync());
+        using var draft = JsonDocument.Parse(await client.GetStringAsync($"/api/invoices/{blockedId}"));
+        Assert.Equal(1, draft.RootElement.GetProperty("status").GetInt32());
+
+        using var differentSupplier = await Record(other);
+        differentSupplier.EnsureSuccessStatusCode();
+    }
+
+    [Fact]
     public async Task Invoice_Preview_Html_Should_Return_Html_Document()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
@@ -107,13 +138,14 @@ public sealed class InvoiceDetailEndpointsTests
         return await DeserializeGuidAsync(response);
     }
 
-    private static async Task<Guid> CreateInvoiceAsync(HttpClient client, Guid productId, Guid cariId, string invoiceNumber)
+    private static async Task<Guid> CreateInvoiceAsync(HttpClient client, Guid productId, Guid cariId, string invoiceNumber,
+        int category = 1, int invoiceType = 1)
     {
         var response = await client.PostAsJsonAsync("/api/invoices", new
         {
             invoiceNumber,
-            invoiceType = 1,
-            invoiceCategory = 1,
+            invoiceType,
+            invoiceCategory = category,
             cariAccountId = cariId,
             taxNumber = "1234567890",
             issueDate = DateTime.UtcNow,
