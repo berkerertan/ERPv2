@@ -16,6 +16,8 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
 {
     public sealed record ReceiptLine(Guid OrderLineId, decimal Quantity);
     public sealed record ReceiptRequest(Guid RequestId, IReadOnlyList<ReceiptLine> Lines);
+    public sealed record PostedReceiptLine(Guid OrderLineId, Guid ProductId, decimal Quantity, decimal UnitPrice);
+    public sealed record PostedReceipt(Guid Id, DateTime ReceivedAtUtc, IReadOnlyList<PostedReceiptLine> Lines);
 
     [HttpGet]
     public async Task<IActionResult> Get(Guid orderId, CancellationToken token)
@@ -24,16 +26,42 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
             .SingleOrDefaultAsync(x => x.Id == orderId, token);
         if (order is null) return NotFound();
 
+        var history = new List<PostedReceipt>();
+        if (order.ReceiveSeparately)
+        {
+            var movements = await (from line in db.PurchaseOrderItems
+                                   join movement in db.StockMovements on (Guid?)line.Id equals movement.PurchaseOrderItemId
+                                   where line.PurchaseOrderId == orderId && movement.TenantAccountId == order.TenantAccountId
+                                       && movement.PurchaseReceiptId.HasValue
+                                   select new
+                                   {
+                                       ReceiptId = movement.PurchaseReceiptId!.Value,
+                                       movement.MovementDateUtc,
+                                       Line = new PostedReceiptLine(line.Id, movement.ProductId, movement.Quantity, movement.UnitPrice)
+                                   }).ToListAsync(token);
+            history = movements.GroupBy(row => row.ReceiptId)
+                .Select(group => new PostedReceipt(group.Key, DateTime.SpecifyKind(group.Min(row => row.MovementDateUtc), DateTimeKind.Utc),
+                    group.Select(row => row.Line).OrderBy(line => line.OrderLineId).ToList()))
+                .OrderByDescending(receipt => receipt.ReceivedAtUtc)
+                .ThenBy(receipt => receipt.Id)
+                .ToList();
+        }
+
+        var receivedByLine = history.SelectMany(receipt => receipt.Lines)
+            .GroupBy(line => line.OrderLineId)
+            .ToDictionary(lines => lines.Key, lines => lines.Sum(line => line.Quantity));
+
         return Ok(new
         {
             order.ReceiveSeparately,
+            history,
             lines = order.Items.Select(item => new
             {
                 orderLineId = item.Id,
                 item.ProductId,
                 ordered = item.Quantity,
                 received = order.Status == OrderStatus.Approved && !order.ReceiveSeparately
-                    ? item.Quantity : item.ReceivedQuantity
+                    ? item.Quantity : receivedByLine.GetValueOrDefault(item.Id)
             })
         });
     }
@@ -42,7 +70,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db) : ControllerBase
     public async Task<IActionResult> Receive(Guid orderId, ReceiptRequest request, CancellationToken token)
     {
         if (request.RequestId == Guid.Empty || request.Lines is not { Count: > 0 } ||
-            request.Lines.Any(line => line.Quantity <= 0 || decimal.Round(line.Quantity, 3) != line.Quantity) ||
+            request.Lines.Any(line => line is null || line.Quantity <= 0 || decimal.Round(line.Quantity, 3) != line.Quantity) ||
             request.Lines.DistinctBy(line => line.OrderLineId).Count() != request.Lines.Count)
             return BadRequest("Her sipariş satırı için pozitif miktar ve bir işlem kimliği gereklidir.");
 

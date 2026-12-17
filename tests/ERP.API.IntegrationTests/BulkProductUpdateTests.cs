@@ -677,6 +677,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         var line = Assert.Single(initial.RootElement.GetProperty("lines").EnumerateArray());
         var orderLineId = line.GetProperty("orderLineId").GetGuid();
         Assert.Equal(0m, line.GetProperty("received").GetDecimal());
+        Assert.Empty(initial.RootElement.GetProperty("history").EnumerateArray());
         var balancePath = $"/api/stock-movements/balances?warehouseId={warehouseId}";
         using var noStock = JsonDocument.Parse(await client.GetStringAsync(balancePath));
         Assert.Empty(noStock.RootElement.EnumerateArray());
@@ -693,9 +694,17 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(Guid.NewGuid(), 7)).StatusCode);
         using var partial = JsonDocument.Parse(await client.GetStringAsync(balancePath));
         Assert.Equal(4m, Assert.Single(partial.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
-        (await Receive(Guid.NewGuid(), 6)).EnsureSuccessStatusCode();
+        var finalKey = Guid.NewGuid();
+        (await Receive(finalKey, 6)).EnsureSuccessStatusCode();
         using var complete = JsonDocument.Parse(await client.GetStringAsync(receipts));
         Assert.Equal(10m, Assert.Single(complete.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("received").GetDecimal());
+        var history = complete.RootElement.GetProperty("history").EnumerateArray().ToArray();
+        Assert.Equal(new[] { finalKey, key }, history.Select(entry => entry.GetProperty("id").GetGuid()));
+        var firstReceipt = Assert.Single(history[1].GetProperty("lines").EnumerateArray());
+        Assert.Equal(orderLineId, firstReceipt.GetProperty("orderLineId").GetGuid());
+        Assert.Equal(productId, firstReceipt.GetProperty("productId").GetGuid());
+        Assert.Equal(4m, firstReceipt.GetProperty("quantity").GetDecimal());
+        Assert.Equal(5m, firstReceipt.GetProperty("unitPrice").GetDecimal());
         using var debt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
         Assert.Equal(-50m, debt.RootElement.GetProperty("currentBalance").GetDecimal());
     }
