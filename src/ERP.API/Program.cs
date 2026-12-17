@@ -499,6 +499,15 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                         WHERE PurchaseReceiptId IS NOT NULL AND IsDeleted = 0 AND Status <> 5;
                     """);
             }
+            var purchaseJournalColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('Invoices') WHERE name = 'PurchaseJournalEntryId'").SingleAsync();
+            if (purchaseJournalColumn == 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE Invoices ADD COLUMN PurchaseJournalEntryId TEXT NULL REFERENCES JournalEntries(Id) ON DELETE RESTRICT;
+                    CREATE UNIQUE INDEX IX_Invoices_PurchaseJournalEntryId ON Invoices(PurchaseJournalEntryId) WHERE PurchaseJournalEntryId IS NOT NULL;
+                    """);
+            }
             await transaction.CommitAsync();
             return;
         }

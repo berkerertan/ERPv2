@@ -299,6 +299,8 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         }
         if (await dbContext.Set<FixedAssetDepreciation>().AnyAsync(p => p.JournalEntryId == id, cancellationToken))
             return Conflict("Amortisman fişinin hesaplarını değiştirmek için taslağı silip yeniden oluşturun.");
+        if (await dbContext.Invoices.AnyAsync(invoice => invoice.PurchaseJournalEntryId == id, cancellationToken))
+            return Conflict("Alış faturası fişinin hesaplarını değiştirmek için taslağı silip yeniden oluşturun.");
 
         var validate = await ValidateJournalLinesAsync(request.Lines, cancellationToken);
         if (!validate.IsValid)
@@ -344,6 +346,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> PostJournalEntry(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var entry = await dbContext.JournalEntries
             .Include(x => x.Lines)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
@@ -374,8 +377,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         entry.Status = JournalEntryStatus.Posted;
         entry.UpdatedAtUtc = DateTime.UtcNow;
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return NoContent();
+        return await CommitJournalChange(transaction, cancellationToken);
     }
 
     [HttpPost("journal-entries/{id:guid}/reverse")]
@@ -435,6 +437,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteJournalEntry(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var entry = await dbContext.JournalEntries
             .Include(x => x.Lines)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
@@ -451,14 +454,34 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 
         var depreciation = await dbContext.Set<FixedAssetDepreciation>().SingleOrDefaultAsync(p => p.JournalEntryId == id, cancellationToken);
         if (depreciation is not null) depreciation.JournalEntryId = null;
+        var invoice = await dbContext.Invoices.SingleOrDefaultAsync(x => x.PurchaseJournalEntryId == id, cancellationToken);
+        if (invoice is not null) invoice.PurchaseJournalEntryId = null;
         entry.MarkAsDeleted();
         foreach (var line in entry.Lines)
         {
             line.MarkAsDeleted();
         }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return NoContent();
+        return await CommitJournalChange(transaction, cancellationToken);
+    }
+
+    private async Task<IActionResult> CommitJournalChange(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken token)
+    {
+        try
+        {
+            await dbContext.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+            return NoContent();
+        }
+        catch (Exception exception) when (exception.GetBaseException() is Microsoft.Data.SqlClient.SqlException { Number: 1205 })
+        {
+            return Conflict("Muhasebe fişi aynı anda güncellendi. İşlemi yeniden deneyin.");
+        }
+        finally
+        {
+            dbContext.ChangeTracker.Clear();
+        }
     }
 
     [HttpGet("cash-accounts")]

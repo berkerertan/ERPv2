@@ -109,7 +109,7 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             .ToListAsync(cancellationToken);
 
         var isSupplierInvoice = invoice.InvoiceCategory == InvoiceCategory.Alis;
-        var canReopenPurchase = invoice.Status == InvoiceStatus.Approved && IsLocalPurchase(invoice) &&
+        var canReopenPurchase = invoice.Status == InvoiceStatus.Approved && !invoice.PurchaseJournalEntryId.HasValue && IsLocalPurchase(invoice) &&
             await GetLastPurchaseAction(invoice, cancellationToken) == "REGISTER";
         var response = new InvoiceDetailDto(
             MapInvoice(invoice),
@@ -118,7 +118,8 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             isSupplierInvoice ? null : invoice.CariAccountName,
             isSupplierInvoice ? invoice.CariAccountId : null,
             isSupplierInvoice ? invoice.CariAccountName : null,
-            canReopenPurchase);
+            canReopenPurchase,
+            invoice.PurchaseJournalEntryId);
 
         return Ok(response);
     }
@@ -655,6 +656,8 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             var invoice = await dbContext.Invoices.SingleOrDefaultAsync(x => x.Id == id, token);
             if (invoice is null) return NotFound();
             if (!IsLocalPurchase(invoice)) return Conflict("Yalnız ERP içinde kesinleştirilen alış faturaları taslağa dönebilir.");
+            if (invoice.PurchaseJournalEntryId.HasValue)
+                return Conflict("Muhasebe fişi bağlı alış faturası taslağa döndürülemez.");
 
             var lastAction = await GetLastPurchaseAction(invoice, token);
             if (invoice.Status == InvoiceStatus.Draft && lastAction == "REOPEN") return Ok(MapInvoice(invoice));

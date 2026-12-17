@@ -1495,6 +1495,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<Guid?>("PurchaseJournalEntryId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid?>("PurchaseOrderId")
                         .HasColumnType("uniqueidentifier");
 
@@ -1539,6 +1542,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CariAccountId");
+
+                    b.HasIndex("PurchaseJournalEntryId")
+                        .IsUnique()
+                        .HasFilter("[PurchaseJournalEntryId] IS NOT NULL");
 
                     b.HasIndex("PurchaseOrderId");
 
@@ -4449,6 +4456,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasForeignKey("CariAccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("ERP.Domain.Entities.JournalEntry", null)
+                        .WithMany()
+                        .HasForeignKey("PurchaseJournalEntryId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("ERP.Domain.Entities.PurchaseOrder", null)
                         .WithMany()

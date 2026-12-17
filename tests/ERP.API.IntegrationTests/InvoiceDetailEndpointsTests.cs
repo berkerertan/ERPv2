@@ -92,6 +92,54 @@ public sealed class InvoiceDetailEndpointsTests
     }
 
     [Fact]
+    public async Task RecordedPurchaseInvoiceCreatesBalancedLinkedJournal()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var productId = await CreateProductAsync(client, "JRN-P", "Stok kalemi");
+        var supplier = await CreateCariAsync(client, "JRN-S", "Tedarikçi");
+        var path = $"/api/invoices/{await CreateInvoiceAsync(client, productId, supplier, "JRN-I", category: 3)}";
+        var journalPath = path + "/purchase-journal";
+        async Task<Guid> Account(string code, int type)
+        {
+            using var response = await client.PostAsJsonAsync("/api/accounting/chart-of-accounts", new { code, name = code, type });
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var purchaseAccountId = await Account("153.321", 1);
+        var payableAccountId = await Account("320.321", 2);
+        var vatAccountId = await Account("191.321", 1);
+        var request = new { purchaseAccountId, payableAccountId, vatAccountId };
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(journalPath, request)).StatusCode);
+        (await client.PostAsync(path + "/record-purchase", null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(journalPath, request with { payableAccountId = purchaseAccountId })).StatusCode);
+
+        async Task<Guid> CreateJournal()
+        {
+            using var response = await client.PostAsJsonAsync(journalPath, request);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var id = await CreateJournal();
+        Assert.Equal(id, await CreateJournal());
+        var entryPath = $"/api/accounting/journal-entries/{id}";
+        using var journal = JsonDocument.Parse(await client.GetStringAsync(entryPath));
+        var lines = journal.RootElement.GetProperty("lines").EnumerateArray()
+            .ToDictionary(line => line.GetProperty("chartOfAccountId").GetGuid());
+        Assert.Equal(10.50m, lines[purchaseAccountId].GetProperty("debit").GetDecimal());
+        Assert.Equal(2.10m, lines[vatAccountId].GetProperty("debit").GetDecimal());
+        Assert.Equal(12.60m, lines[payableAccountId].GetProperty("credit").GetDecimal());
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await client.PostAsJsonAsync(path + "/reopen-purchase", new { reason = "Düzeltme" })).StatusCode);
+        (await client.DeleteAsync(entryPath)).EnsureSuccessStatusCode();
+        var newId = await CreateJournal();
+        Assert.NotEqual(id, newId);
+        (await client.PostAsync($"/api/accounting/journal-entries/{newId}/post", null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.DeleteAsync($"/api/accounting/journal-entries/{newId}")).StatusCode);
+    }
+
+    [Fact]
     public async Task Invoice_Preview_Html_Should_Return_Html_Document()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
