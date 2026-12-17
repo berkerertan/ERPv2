@@ -673,6 +673,12 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         var path = $"/api/purchase-orders/{orderId}";
         (await client.PostAsync(path + "/approve?receiveSeparately=true", null)).EnsureSuccessStatusCode();
         var receipts = path + "/receipts";
+        async Task<int> UninvoicedReceiptCount()
+        {
+            using var queue = JsonDocument.Parse(await client.GetStringAsync("/api/purchase-orders/uninvoiced-receipts"));
+            return queue.RootElement.EnumerateArray().Where(row => row.GetProperty("orderId").GetGuid() == orderId)
+                .Sum(row => row.GetProperty("pendingReceiptCount").GetInt32());
+        }
         async Task<bool> IsPendingReceipt()
         {
             using var list = JsonDocument.Parse(await client.GetStringAsync("/api/purchase-orders"));
@@ -698,6 +704,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         var key = Guid.NewGuid();
         (await Receive(key, 4)).EnsureSuccessStatusCode();
         (await Receive(key, 4)).EnsureSuccessStatusCode();
+        Assert.Equal(1, await UninvoicedReceiptCount());
         var invoicePath = $"/api/invoices/from-purchase-order/{orderId}";
         var invoiceRequest = new { invoiceNumber = "RCV-INV-P1", supplierLines = new[] { new { orderLineId, quantity = 3m, unitPrice = 6m } } };
         using var mismatch = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", invoiceRequest);
@@ -724,6 +731,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
             supplierTotals = new { subtotal = 20m, discountTotal = 2m, taxTotal = 3.60m, grandTotal = 21.60m }
         });
         Assert.Equal(System.Net.HttpStatusCode.Created, partialInvoice.StatusCode);
+        Assert.Equal(0, await UninvoicedReceiptCount());
         using var invoice = JsonDocument.Parse(await partialInvoice.Content.ReadAsStringAsync());
         Assert.Equal(key, invoice.RootElement.GetProperty("purchaseReceiptId").GetGuid());
         Assert.Equal(20m, invoice.RootElement.GetProperty("subtotal").GetDecimal());
@@ -740,6 +748,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(4m, Assert.Single(partial.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
         var finalKey = Guid.NewGuid();
         (await Receive(finalKey, 6)).EnsureSuccessStatusCode();
+        Assert.Equal(1, await UninvoicedReceiptCount());
         Assert.False(await IsPendingReceipt());
         using var complete = JsonDocument.Parse(await client.GetStringAsync(receipts));
         Assert.Equal(10m, Assert.Single(complete.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("received").GetDecimal());
@@ -761,6 +770,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(invoicePath, new { invoiceNumber = "RCV-INV-FULL" })).StatusCode);
         (await client.DeleteAsync($"/api/invoices/{partialInvoiceId}")).EnsureSuccessStatusCode();
         (await client.DeleteAsync($"/api/invoices/{invoice2.RootElement.GetProperty("id").GetGuid()}")).EnsureSuccessStatusCode();
+        Assert.Equal(2, await UninvoicedReceiptCount());
         using var debt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
         Assert.Equal(-50m, debt.RootElement.GetProperty("currentBalance").GetDecimal());
 
@@ -773,6 +783,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         (await client.PostAsync(reversePath, null)).EnsureSuccessStatusCode();
         (await client.PostAsync(reversePath, null)).EnsureSuccessStatusCode();
         Assert.True(await IsPendingReceipt());
+        Assert.Equal(1, await UninvoicedReceiptCount());
         using var reversed = JsonDocument.Parse(await client.GetStringAsync(receipts));
         Assert.Equal(6m, Assert.Single(reversed.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("received").GetDecimal());
         Assert.Equal(JsonValueKind.String, reversed.RootElement.GetProperty("history")[1].GetProperty("reversedAtUtc").ValueKind);
@@ -785,6 +796,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         (await Receive(key, 4)).EnsureSuccessStatusCode();
         (await Receive(Guid.NewGuid(), 4)).EnsureSuccessStatusCode();
         (await client.PostAsJsonAsync($"/api/invoices/from-purchase-order/{orderId}", new { invoiceNumber = "RCV-INV-01" })).EnsureSuccessStatusCode();
+        Assert.Equal(0, await UninvoicedReceiptCount());
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync($"{receipts}/{finalKey}/reverse", null)).StatusCode);
     }
 

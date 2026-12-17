@@ -13,6 +13,7 @@ using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseRecommendationH
 using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseRecommendationHistoryById;
 using ERP.Application.Features.PurchaseOrders.Queries.GetPurchaseRecommendations;
 using ERP.Domain.Constants;
+using ERP.Domain.Enums;
 using ERP.Infrastructure.Persistence;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
@@ -35,6 +36,33 @@ public sealed class PurchaseOrdersController(IMediator mediator, ErpDbContext db
     {
         var response = await mediator.Send(new GetPurchaseOrdersQuery(), cancellationToken);
         return Ok(response);
+    }
+
+    public sealed record UninvoicedReceiptOrder(Guid OrderId, int PendingReceiptCount);
+
+    [HttpGet("uninvoiced-receipts")]
+    public async Task<ActionResult<IReadOnlyList<UninvoicedReceiptOrder>>> GetUninvoicedReceipts(CancellationToken token)
+    {
+        var pendingReceipts = from movement in dbContext.StockMovements
+                              join line in dbContext.PurchaseOrderItems on movement.PurchaseOrderItemId equals (Guid?)line.Id
+                              join order in dbContext.PurchaseOrders on line.PurchaseOrderId equals order.Id
+                              where order.Status == OrderStatus.Approved && order.ReceiveSeparately &&
+                                  movement.TenantAccountId == order.TenantAccountId &&
+                                  movement.PurchaseReceiptId.HasValue && movement.Type == StockMovementType.In &&
+                                  !dbContext.StockMovements.Any(reversal =>
+                                      reversal.TenantAccountId == order.TenantAccountId &&
+                                      reversal.PurchaseReceiptId == movement.PurchaseReceiptId &&
+                                      reversal.Type == StockMovementType.Out) &&
+                                  !dbContext.Invoices.Any(invoice =>
+                                      invoice.TenantAccountId == order.TenantAccountId && invoice.PurchaseOrderId == order.Id &&
+                                      invoice.Status != InvoiceStatus.Cancelled &&
+                                      (invoice.PurchaseReceiptId == null || invoice.PurchaseReceiptId == movement.PurchaseReceiptId))
+                              select new { OrderId = order.Id, ReceiptId = movement.PurchaseReceiptId!.Value };
+
+        var orders = await pendingReceipts.Distinct().GroupBy(receipt => receipt.OrderId)
+            .Select(group => new UninvoicedReceiptOrder(group.Key, group.Count()))
+            .ToListAsync(token);
+        return Ok(orders);
     }
 
     [HttpGet("{id:guid}")]
