@@ -6,4 +6,5 @@ public sealed record InvoiceDetailDto(
     Guid? CustomerCariAccountId,
     string? CustomerName,
     Guid? SupplierCariAccountId,
-    string? SupplierName);
+    string? SupplierName,
+    bool CanReopenPurchase = false);

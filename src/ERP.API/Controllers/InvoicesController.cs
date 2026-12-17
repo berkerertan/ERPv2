@@ -109,13 +109,16 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             .ToListAsync(cancellationToken);
 
         var isSupplierInvoice = invoice.InvoiceCategory == InvoiceCategory.Alis;
+        var canReopenPurchase = invoice.Status == InvoiceStatus.Approved && IsLocalPurchase(invoice) &&
+            await GetLastPurchaseAction(invoice, cancellationToken) == "REGISTER";
         var response = new InvoiceDetailDto(
             MapInvoice(invoice),
             items,
             isSupplierInvoice ? null : invoice.CariAccountId,
             isSupplierInvoice ? null : invoice.CariAccountName,
             isSupplierInvoice ? invoice.CariAccountId : null,
-            isSupplierInvoice ? invoice.CariAccountName : null);
+            isSupplierInvoice ? invoice.CariAccountName : null,
+            canReopenPurchase);
 
         return Ok(response);
     }
@@ -623,9 +626,7 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
 
             invoice.Status = InvoiceStatus.Approved;
             invoice.UpdatedAtUtc = DateTime.UtcNow;
-            var userId = Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var actorId) ? (Guid?)actorId : null;
-            await activity.LogAsync(new BusinessActivityLogEntry(invoice.TenantAccountId, userId, User.Identity?.Name,
-                "REGISTER", $"/invoices/{invoice.Id}", $"{invoice.InvoiceNumber} numaralı alış faturası kesinleştirildi."), token);
+            await LogPurchaseAction(invoice, "REGISTER", $"{invoice.InvoiceNumber} numaralı alış faturası kesinleştirildi.", token);
             await transaction.CommitAsync(token);
             return Ok(MapInvoice(invoice));
         }
@@ -637,6 +638,64 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
         {
             dbContext.ChangeTracker.Clear();
         }
+    }
+
+    public sealed record ReopenPurchaseRequest(string Reason);
+
+    [HttpPost("{id:guid}/reopen-purchase")]
+    public async Task<ActionResult<InvoiceDto>> ReopenPurchase(Guid id, ReopenPurchaseRequest request, CancellationToken token)
+    {
+        var reason = request.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason) || reason.Length > 350)
+            return BadRequest("Taslağa dönüş için en fazla 350 karakterlik bir gerekçe girin.");
+
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        try
+        {
+            var invoice = await dbContext.Invoices.SingleOrDefaultAsync(x => x.Id == id, token);
+            if (invoice is null) return NotFound();
+            if (!IsLocalPurchase(invoice)) return Conflict("Yalnız ERP içinde kesinleştirilen alış faturaları taslağa dönebilir.");
+
+            var lastAction = await GetLastPurchaseAction(invoice, token);
+            if (invoice.Status == InvoiceStatus.Draft && lastAction == "REOPEN") return Ok(MapInvoice(invoice));
+            if (invoice.Status != InvoiceStatus.Approved || lastAction != "REGISTER")
+                return Conflict("Yalnız ERP içinde kesinleştirilen alış faturaları taslağa dönebilir.");
+
+            invoice.Status = InvoiceStatus.Draft;
+            invoice.UpdatedAtUtc = DateTime.UtcNow;
+            await LogPurchaseAction(invoice, "REOPEN", $"{invoice.InvoiceNumber} numaralı alış faturası taslağa alındı. Gerekçe: {reason}", token);
+            await transaction.CommitAsync(token);
+            return Ok(MapInvoice(invoice));
+        }
+        catch (Exception exception) when (exception.GetBaseException() is SqlException { Number: 1205 })
+        {
+            return Conflict("Fatura aynı anda güncellendi. İşlemi yeniden deneyin.");
+        }
+        finally
+        {
+            dbContext.ChangeTracker.Clear();
+        }
+    }
+
+    private static bool IsLocalPurchase(Invoice invoice) =>
+        invoice.InvoiceCategory == InvoiceCategory.Alis && string.IsNullOrWhiteSpace(invoice.Uuid) &&
+        string.IsNullOrWhiteSpace(invoice.Ettn) && string.IsNullOrWhiteSpace(invoice.GibResponseCode);
+
+    private Task<string?> GetLastPurchaseAction(Invoice invoice, CancellationToken token)
+    {
+        var path = $"/invoices/{invoice.Id}";
+        return dbContext.SystemActivityLogs.AsNoTracking().Where(log =>
+                log.TenantAccountId == invoice.TenantAccountId && log.Path == path &&
+                (log.HttpMethod == "REGISTER" || log.HttpMethod == "REOPEN"))
+            .OrderByDescending(log => log.OccurredAtUtc).ThenByDescending(log => log.Id)
+            .Select(log => (string?)log.HttpMethod).FirstOrDefaultAsync(token);
+    }
+
+    private Task LogPurchaseAction(Invoice invoice, string action, string description, CancellationToken token)
+    {
+        var userId = Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var actorId) ? (Guid?)actorId : null;
+        return activity.LogAsync(new BusinessActivityLogEntry(invoice.TenantAccountId, userId, User.Identity?.Name,
+            action, $"/invoices/{invoice.Id}", description), token);
     }
 
     [HttpPost("{id:guid}/cancel")]

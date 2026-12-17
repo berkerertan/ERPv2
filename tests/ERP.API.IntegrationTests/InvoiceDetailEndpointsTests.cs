@@ -69,6 +69,26 @@ public sealed class InvoiceDetailEndpointsTests
 
         using var differentSupplier = await Record(other);
         differentSupplier.EnsureSuccessStatusCode();
+
+        var recordedId = firstRequest.IsSuccessStatusCode ? first : duplicate;
+        using var detail = JsonDocument.Parse(await client.GetStringAsync($"/api/invoices/{recordedId}/detail"));
+        Assert.True(detail.RootElement.GetProperty("canReopenPurchase").GetBoolean());
+        Task<HttpResponseMessage> Reopen(Guid id, string reason) =>
+            client.PostAsJsonAsync($"/api/invoices/{id}/reopen-purchase", new { reason });
+        using var missingReason = await Reopen(recordedId, "  ");
+        Assert.Equal(HttpStatusCode.BadRequest, missingReason.StatusCode);
+        using var neverRecorded = await Reopen(blockedId, "Belge kontrolü");
+        Assert.Equal(HttpStatusCode.Conflict, neverRecorded.StatusCode);
+        using var reopened = await Reopen(recordedId, "Belge numarası düzeltilecek");
+        reopened.EnsureSuccessStatusCode();
+        using var reopenedBody = JsonDocument.Parse(await reopened.Content.ReadAsStringAsync());
+        Assert.Equal(1, reopenedBody.RootElement.GetProperty("status").GetInt32());
+        using var repeatedReopen = await Reopen(recordedId, "Belge numarası düzeltilecek");
+        repeatedReopen.EnsureSuccessStatusCode();
+        using var afterReopen = JsonDocument.Parse(await client.GetStringAsync($"/api/invoices/{recordedId}/detail"));
+        Assert.False(afterReopen.RootElement.GetProperty("canReopenPurchase").GetBoolean());
+        using var replacement = await Record(blockedId);
+        replacement.EnsureSuccessStatusCode();
     }
 
     [Fact]
