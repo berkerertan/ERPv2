@@ -1,11 +1,16 @@
 using ERP.API.Common;
 using ERP.API.Contracts.Invoices;
+using ERP.Application.Abstractions.Auditing;
 using ERP.Domain.Entities;
 using ERP.Domain.Constants;
 using ERP.Domain.Enums;
 using ERP.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using System.Data;
+using System.Security.Claims;
 using System.Text;
 
 namespace ERP.API.Controllers;
@@ -14,7 +19,7 @@ namespace ERP.API.Controllers;
 [Route("api/invoices")]
 [RequirePolicy("TierUserOrAdmin")]
 [RequireSubscriptionFeature(SubscriptionFeatures.Invoices)]
-public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
+public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivityService activity) : ControllerBase
 {
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<InvoiceDto>), StatusCodes.Status200OK)]
@@ -493,6 +498,7 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateInvoiceRequest request, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         var invoice = await dbContext.Invoices
             .Include(x => x.Items)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
@@ -539,14 +545,14 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
         invoice.DiscountTotal = discountTotal;
         invoice.GrandTotal = grandTotal;
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return NoContent();
+        return await SaveInvoiceChange(transaction, NoContent(), cancellationToken);
     }
 
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         var invoice = await dbContext.Invoices
             .Include(x => x.Items)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
@@ -567,8 +573,7 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             item.MarkAsDeleted();
         }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return NoContent();
+        return await SaveInvoiceChange(transaction, NoContent(), cancellationToken);
     }
 
     [HttpPost("{id:guid}/send")]
@@ -586,14 +591,52 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return BadRequest("Only draft invoices can be sent.");
         }
 
+        if (invoice.InvoiceCategory == InvoiceCategory.Alis)
+            return Conflict("Tedarikçiden gelen alış faturası, alış kaydı olarak kesinleştirilir.");
+
         return Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
             detail: "E-belge gönderimi için entegratör bağlantısı henüz yapılandırılmadı.");
+    }
+
+    [HttpPost("{id:guid}/record-purchase")]
+    public async Task<ActionResult<InvoiceDto>> RecordPurchase(Guid id, CancellationToken token)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        try
+        {
+            var invoice = await dbContext.Invoices.SingleOrDefaultAsync(x => x.Id == id, token);
+            if (invoice is null) return NotFound();
+            if (invoice.InvoiceCategory != InvoiceCategory.Alis)
+                return Conflict("Bu işlem yalnız alış faturaları için kullanılabilir.");
+            if (invoice.Status == InvoiceStatus.Approved) return Ok(MapInvoice(invoice));
+            if (invoice.Status != InvoiceStatus.Draft)
+                return Conflict("Yalnız taslak alış faturası kesinleştirilebilir.");
+            if (string.IsNullOrWhiteSpace(invoice.InvoiceNumber))
+                return BadRequest("Kesinleştirmek için tedarikçi fatura numarası gereklidir.");
+
+            invoice.Status = InvoiceStatus.Approved;
+            invoice.UpdatedAtUtc = DateTime.UtcNow;
+            var userId = Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var actorId) ? (Guid?)actorId : null;
+            await activity.LogAsync(new BusinessActivityLogEntry(invoice.TenantAccountId, userId, User.Identity?.Name,
+                "REGISTER", $"/invoices/{invoice.Id}", $"{invoice.InvoiceNumber} numaralı alış faturası kesinleştirildi."), token);
+            await transaction.CommitAsync(token);
+            return Ok(MapInvoice(invoice));
+        }
+        catch (Exception exception) when (exception.GetBaseException() is SqlException { Number: 1205 })
+        {
+            return Conflict("Fatura aynı anda güncellendi. İşlemi yeniden deneyin.");
+        }
+        finally
+        {
+            dbContext.ChangeTracker.Clear();
+        }
     }
 
     [HttpPost("{id:guid}/cancel")]
     [ProducesResponseType(typeof(InvoiceDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<InvoiceDto>> Cancel(Guid id, [FromBody] CancelInvoiceRequest request, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         var invoice = await dbContext.Invoices.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (invoice is null)
         {
@@ -615,8 +658,25 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
 
         invoice.UpdatedAtUtc = DateTime.UtcNow;
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Ok(MapInvoice(invoice));
+        return await SaveInvoiceChange(transaction, Ok(MapInvoice(invoice)), cancellationToken);
+    }
+
+    private async Task<ActionResult> SaveInvoiceChange(IDbContextTransaction transaction, ActionResult result, CancellationToken token)
+    {
+        try
+        {
+            await dbContext.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+            return result;
+        }
+        catch (Exception exception) when (exception.GetBaseException() is SqlException { Number: 1205 })
+        {
+            return Conflict("Fatura aynı anda güncellendi. İşlemi yeniden deneyin.");
+        }
+        finally
+        {
+            dbContext.ChangeTracker.Clear();
+        }
     }
 
     [HttpGet("{id:guid}/pdf")]

@@ -810,7 +810,25 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(-30m, adjustedDebt.RootElement.GetProperty("currentBalance").GetDecimal());
         (await Receive(key, 4)).EnsureSuccessStatusCode();
         (await Receive(Guid.NewGuid(), 4)).EnsureSuccessStatusCode();
-        (await client.PostAsJsonAsync($"/api/invoices/from-purchase-order/{orderId}", new { invoiceNumber = "RCV-INV-01" })).EnsureSuccessStatusCode();
+        using var fullInvoice = await client.PostAsJsonAsync($"/api/invoices/from-purchase-order/{orderId}", new { invoiceNumber = "RCV-INV-01" });
+        fullInvoice.EnsureSuccessStatusCode();
+        using var fullInvoiceBody = JsonDocument.Parse(await fullInvoice.Content.ReadAsStringAsync());
+        var fullInvoicePath = $"/api/invoices/{fullInvoiceBody.RootElement.GetProperty("id").GetGuid()}";
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync(fullInvoicePath + "/send", null)).StatusCode);
+        using var recorded = await client.PostAsync(fullInvoicePath + "/record-purchase", null);
+        recorded.EnsureSuccessStatusCode();
+        using var recordedInvoice = JsonDocument.Parse(await recorded.Content.ReadAsStringAsync());
+        Assert.Equal(3, recordedInvoice.RootElement.GetProperty("status").GetInt32());
+        (await client.PostAsync(fullInvoicePath + "/record-purchase", null)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.DeleteAsync(fullInvoicePath)).StatusCode);
+        using var recordedBalance = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(-50m, recordedBalance.RootElement.GetProperty("currentBalance").GetDecimal());
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ErpDbContext>();
+            var auditPath = fullInvoicePath["/api".Length..];
+            Assert.Equal(1, await db.SystemActivityLogs.CountAsync(log => log.Path == auditPath && log.HttpMethod == "REGISTER"));
+        }
         Assert.Equal(0, await UninvoicedReceiptCount());
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync($"{receipts}/{finalKey}/reverse", null)).StatusCode);
     }
