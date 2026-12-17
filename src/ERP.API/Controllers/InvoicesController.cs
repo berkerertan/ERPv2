@@ -299,6 +299,13 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
         CancellationToken cancellationToken)
     {
         if (!Enum.IsDefined(request.InvoiceType)) return BadRequest("Geçerli bir fatura tipi seçin.");
+        if (request.SupplierLines is { } supplied && (!receiptId.HasValue || supplied.Count == 0 ||
+            supplied.Any(line => line is null || line.OrderLineId == Guid.Empty || line.Quantity <= 0 ||
+                line.UnitPrice < 0 || decimal.Round(line.Quantity, 3) != line.Quantity ||
+                decimal.Round(line.UnitPrice, 2) != line.UnitPrice) ||
+            supplied.DistinctBy(line => line.OrderLineId).Count() != supplied.Count ||
+            !string.Equals(request.Currency?.Trim(), "TRY", StringComparison.OrdinalIgnoreCase)))
+            return BadRequest("Karşılaştırma için her mal kabulü kalemini geçerli miktar ve TL birim fiyatıyla bir kez girin.");
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var order = await dbContext.PurchaseOrders
             .Include(x => x.Items)
@@ -343,6 +350,30 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
                 .ToListAsync(cancellationToken);
             if (moves.Count == 0) return NotFound("Mal kabulü bulunamadı.");
             if (moves.Any(move => move.Type == StockMovementType.Out)) return Conflict("Geri alınan mal kabulü faturalanamaz.");
+            if (request.SupplierLines is { } supplierLines)
+            {
+                var expected = moves.ToDictionary(move => move.PurchaseOrderItemId!.Value);
+                if (supplierLines.Count != expected.Count || supplierLines.Any(line => !expected.ContainsKey(line.OrderLineId)))
+                    return Conflict("Fatura kalemleri seçili mal kabulünün satırlarıyla eşleşmiyor.");
+
+                var differences = supplierLines.Where(line =>
+                        line.Quantity != expected[line.OrderLineId].Quantity ||
+                        line.UnitPrice != expected[line.OrderLineId].UnitPrice)
+                    .Select(line => new
+                    {
+                        line.OrderLineId,
+                        expectedQuantity = expected[line.OrderLineId].Quantity,
+                        invoicedQuantity = line.Quantity,
+                        expectedUnitPrice = expected[line.OrderLineId].UnitPrice,
+                        invoicedUnitPrice = line.UnitPrice
+                    }).ToList();
+                if (differences.Count > 0)
+                    return Conflict(new
+                    {
+                        detail = "Fatura miktarı veya birim fiyatı mal kabulüyle eşleşmiyor.",
+                        differences
+                    });
+            }
             lines = moves.Select(move => new { move.ProductId, move.Quantity, move.UnitPrice }).ToList();
         }
 

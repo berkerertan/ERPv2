@@ -699,7 +699,17 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         (await Receive(key, 4)).EnsureSuccessStatusCode();
         (await Receive(key, 4)).EnsureSuccessStatusCode();
         var invoicePath = $"/api/invoices/from-purchase-order/{orderId}";
-        using var partialInvoice = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new { invoiceNumber = "RCV-INV-P1" });
+        var invoiceRequest = new { invoiceNumber = "RCV-INV-P1", supplierLines = new[] { new { orderLineId, quantity = 3m, unitPrice = 6m } } };
+        using var mismatch = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", invoiceRequest);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, mismatch.StatusCode);
+        using var differences = JsonDocument.Parse(await mismatch.Content.ReadAsStringAsync());
+        var difference = Assert.Single(differences.RootElement.GetProperty("differences").EnumerateArray());
+        Assert.Equal(4m, difference.GetProperty("expectedQuantity").GetDecimal());
+        Assert.Equal(3m, difference.GetProperty("invoicedQuantity").GetDecimal());
+        Assert.Equal(5m, difference.GetProperty("expectedUnitPrice").GetDecimal());
+        Assert.Equal(6m, difference.GetProperty("invoicedUnitPrice").GetDecimal());
+        using var partialInvoice = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}",
+            invoiceRequest with { supplierLines = new[] { new { orderLineId, quantity = 4m, unitPrice = 5m } } });
         Assert.Equal(System.Net.HttpStatusCode.Created, partialInvoice.StatusCode);
         using var invoice = JsonDocument.Parse(await partialInvoice.Content.ReadAsStringAsync());
         Assert.Equal(key, invoice.RootElement.GetProperty("purchaseReceiptId").GetGuid());
