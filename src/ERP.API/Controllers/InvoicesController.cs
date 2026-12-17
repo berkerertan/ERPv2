@@ -302,13 +302,17 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
         if (request.SupplierLines is { } supplied && (!receiptId.HasValue || supplied.Count == 0 ||
             supplied.Any(line => line is null || line.OrderLineId == Guid.Empty || line.Quantity <= 0 ||
                 line.UnitPrice < 0 || decimal.Round(line.Quantity, 3) != line.Quantity ||
-                decimal.Round(line.UnitPrice, 2) != line.UnitPrice) ||
+                decimal.Round(line.UnitPrice, 2) != line.UnitPrice || line.DiscountRate is < 0 or > 100 ||
+                decimal.Round(line.DiscountRate, 2) != line.DiscountRate) ||
             supplied.DistinctBy(line => line.OrderLineId).Count() != supplied.Count ||
             !string.Equals(request.Currency?.Trim(), "TRY", StringComparison.OrdinalIgnoreCase)))
             return BadRequest("Karşılaştırma için her mal kabulü kalemini geçerli miktar ve TL birim fiyatıyla bir kez girin.");
         if (request.SupplierTotals is { } totals && (request.SupplierLines is null ||
-            new[] { totals.Subtotal, totals.TaxTotal, totals.GrandTotal }.Any(amount => amount < 0 || decimal.Round(amount, 2) != amount)))
+            new[] { totals.Subtotal, totals.DiscountTotal, totals.TaxTotal, totals.GrandTotal }
+                .Any(amount => amount < 0 || decimal.Round(amount, 2) != amount)))
             return BadRequest("Belge toplamları için mal kabulü kalemlerini ve iki ondalığa kadar geçerli TL tutarlarını girin.");
+        if (request.SupplierTotals is null && request.SupplierLines?.Any(line => line.DiscountRate > 0) == true)
+            return BadRequest("İskontolu satırlar için belge toplamlarını girin.");
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var order = await dbContext.PurchaseOrders
             .Include(x => x.Items)
@@ -343,7 +347,7 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return BadRequest("Supplier cari account not found.");
         }
 
-        var lines = order.Items.Select(item => new { item.ProductId, item.Quantity, item.UnitPrice }).ToList();
+        var lines = order.Items.Select(item => new { item.ProductId, item.Quantity, item.UnitPrice, DiscountRate = 0m }).ToList();
         if (receiptId.HasValue)
         {
             var itemIds = order.Items.Select(item => item.Id).ToArray();
@@ -377,7 +381,14 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
                         differences
                     });
             }
-            lines = moves.Select(move => new { move.ProductId, move.Quantity, move.UnitPrice }).ToList();
+            var discounts = request.SupplierLines?.ToDictionary(line => line.OrderLineId, line => line.DiscountRate);
+            lines = moves.Select(move => new
+            {
+                move.ProductId,
+                move.Quantity,
+                move.UnitPrice,
+                DiscountRate = discounts?.GetValueOrDefault(move.PurchaseOrderItemId!.Value) ?? 0m
+            }).ToList();
         }
 
         var productIds = lines.Select(x => x.ProductId).Distinct().ToList();
@@ -409,8 +420,9 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
 
         invoice.Items = BuildItemsFromOrder(invoice.Id, lines, products, x => x.ProductId, x => x.Quantity, x => x.UnitPrice,
             out var subtotal, out var taxTotal, out var discountTotal, out var grandTotal,
-            receiptId.HasValue ? product => product.PurchaseVatRate ?? 0m : null);
-        var expectedTotals = new SupplierInvoiceTotals(subtotal, taxTotal, grandTotal);
+            receiptId.HasValue ? product => product.PurchaseVatRate ?? 0m : null,
+            line => line.DiscountRate);
+        var expectedTotals = new SupplierInvoiceTotals(subtotal, taxTotal, grandTotal, discountTotal);
         if (request.SupplierTotals is { } reportedTotals && reportedTotals != expectedTotals)
             return Conflict(new
             {
@@ -728,7 +740,8 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
         out decimal taxTotal,
         out decimal discountTotal,
         out decimal grandTotal,
-        Func<Product, decimal>? selectTaxRate = null)
+        Func<Product, decimal>? selectTaxRate = null,
+        Func<TItem, decimal>? selectDiscountRate = null)
     {
         var createdItems = new List<InvoiceItem>();
         subtotal = 0m;
@@ -744,12 +757,16 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
 
             var product = products[productId];
             var gross = quantity * unitPrice;
-            var net = Math.Round(gross, 2);
+            var roundedGross = Math.Round(gross, 2);
+            var discountRate = selectDiscountRate?.Invoke(item) ?? 0m;
+            var discountAmount = Math.Round(roundedGross * discountRate / 100m, 2);
+            var net = roundedGross - discountAmount;
             var taxRate = selectTaxRate?.Invoke(product) ?? 0m;
             var taxAmount = Math.Round(net * taxRate / 100m, 2);
             var lineTotal = net + taxAmount;
 
-            subtotal += net;
+            subtotal += roundedGross;
+            discountTotal += discountAmount;
             taxTotal += taxAmount;
             grandTotal += lineTotal;
 
@@ -762,8 +779,8 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
                 Quantity = quantity,
                 Unit = product.Unit,
                 UnitPrice = unitPrice,
-                DiscountRate = 0m,
-                DiscountAmount = 0m,
+                DiscountRate = discountRate,
+                DiscountAmount = discountAmount,
                 TaxRate = taxRate,
                 TaxAmount = taxAmount,
                 LineTotal = lineTotal
@@ -771,7 +788,6 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
         }
 
         subtotal = Math.Round(subtotal, 2);
-        discountTotal = 0m;
         grandTotal = Math.Round(grandTotal, 2);
 
         return createdItems;

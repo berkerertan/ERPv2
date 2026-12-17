@@ -708,26 +708,28 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(3m, difference.GetProperty("invoicedQuantity").GetDecimal());
         Assert.Equal(5m, difference.GetProperty("expectedUnitPrice").GetDecimal());
         Assert.Equal(6m, difference.GetProperty("invoicedUnitPrice").GetDecimal());
-        var matchedLines = new[] { new { orderLineId, quantity = 4m, unitPrice = 5m } };
+        var matchedLines = new[] { new { orderLineId, quantity = 4m, unitPrice = 5m, discountRate = 10m } };
         using var totalsMismatch = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new
         {
             invoiceRequest.invoiceNumber, supplierLines = matchedLines,
-            supplierTotals = new { subtotal = 20m, taxTotal = 3m, grandTotal = 23m }
+            supplierTotals = new { subtotal = 20m, discountTotal = 1m, taxTotal = 3m, grandTotal = 22m }
         });
         Assert.Equal(System.Net.HttpStatusCode.Conflict, totalsMismatch.StatusCode);
         using var totals = JsonDocument.Parse(await totalsMismatch.Content.ReadAsStringAsync());
-        Assert.Equal(4m, totals.RootElement.GetProperty("expectedTotals").GetProperty("taxTotal").GetDecimal());
+        Assert.Equal(2m, totals.RootElement.GetProperty("expectedTotals").GetProperty("discountTotal").GetDecimal());
+        Assert.Equal(3.60m, totals.RootElement.GetProperty("expectedTotals").GetProperty("taxTotal").GetDecimal());
         using var partialInvoice = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new
         {
             invoiceRequest.invoiceNumber, supplierLines = matchedLines,
-            supplierTotals = new { subtotal = 20m, taxTotal = 4m, grandTotal = 24m }
+            supplierTotals = new { subtotal = 20m, discountTotal = 2m, taxTotal = 3.60m, grandTotal = 21.60m }
         });
         Assert.Equal(System.Net.HttpStatusCode.Created, partialInvoice.StatusCode);
         using var invoice = JsonDocument.Parse(await partialInvoice.Content.ReadAsStringAsync());
         Assert.Equal(key, invoice.RootElement.GetProperty("purchaseReceiptId").GetGuid());
         Assert.Equal(20m, invoice.RootElement.GetProperty("subtotal").GetDecimal());
-        Assert.Equal(4m, invoice.RootElement.GetProperty("taxTotal").GetDecimal());
-        Assert.Equal(24m, invoice.RootElement.GetProperty("grandTotal").GetDecimal());
+        Assert.Equal(2m, invoice.RootElement.GetProperty("discountTotal").GetDecimal());
+        Assert.Equal(3.60m, invoice.RootElement.GetProperty("taxTotal").GetDecimal());
+        Assert.Equal(21.60m, invoice.RootElement.GetProperty("grandTotal").GetDecimal());
         var partialInvoiceId = invoice.RootElement.GetProperty("id").GetGuid();
         Assert.Equal(System.Net.HttpStatusCode.Conflict,
             (await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new { invoiceNumber = "RCV-INV-DUP" })).StatusCode);

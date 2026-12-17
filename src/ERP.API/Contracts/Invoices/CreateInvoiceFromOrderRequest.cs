@@ -2,8 +2,8 @@
 
 namespace ERP.API.Contracts.Invoices;
 
-public sealed record SupplierInvoiceLineRequest(Guid OrderLineId, decimal Quantity, decimal UnitPrice);
-public sealed record SupplierInvoiceTotals(decimal Subtotal, decimal TaxTotal, decimal GrandTotal);
+public sealed record SupplierInvoiceLineRequest(Guid OrderLineId, decimal Quantity, decimal UnitPrice, decimal DiscountRate = 0m);
+public sealed record SupplierInvoiceTotals(decimal Subtotal, decimal TaxTotal, decimal GrandTotal, decimal DiscountTotal = 0m);
 
 public sealed class CreateInvoiceFromOrderRequest
 {
