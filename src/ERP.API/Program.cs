@@ -486,6 +486,19 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     ON StockMovements(TenantAccountId, PurchaseReceiptId, PurchaseOrderItemId, Type) WHERE PurchaseReceiptId IS NOT NULL;
                 DROP INDEX IF EXISTS IX_StockMovements_TenantAccountId_PurchaseReceiptId_PurchaseOrderItemId;
                 """);
+            var invoiceReceiptColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('Invoices') WHERE name = 'PurchaseReceiptId'").SingleAsync();
+            if (invoiceReceiptColumn == 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE Invoices ADD COLUMN PurchaseReceiptId TEXT NULL;
+                    DROP INDEX IF EXISTS IX_Invoices_TenantAccountId_PurchaseOrderId;
+                    CREATE UNIQUE INDEX IX_Invoices_TenantAccountId_PurchaseOrderId ON Invoices(TenantAccountId, PurchaseOrderId)
+                        WHERE PurchaseOrderId IS NOT NULL AND PurchaseReceiptId IS NULL AND IsDeleted = 0 AND Status <> 5;
+                    CREATE UNIQUE INDEX IX_Invoices_TenantAccountId_PurchaseReceiptId ON Invoices(TenantAccountId, PurchaseReceiptId)
+                        WHERE PurchaseReceiptId IS NOT NULL AND IsDeleted = 0 AND Status <> 5;
+                    """);
+            }
             await transaction.CommitAsync();
             return;
         }

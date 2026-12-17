@@ -18,6 +18,7 @@ public sealed class Invoice : TenantOwnedEntity
     public Guid? WaybillId { get; set; }
     public Guid? ReturnId { get; set; }
     public Guid? PurchaseOrderId { get; set; }
+    public Guid? PurchaseReceiptId { get; set; }
 
     public DateTime IssueDateUtc { get; set; }
     public DateTime? DueDateUtc { get; set; }

@@ -1498,6 +1498,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("PurchaseOrderId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("PurchaseReceiptId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid?>("ReturnId")
                         .HasColumnType("uniqueidentifier");
 
@@ -1549,7 +1552,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantAccountId", "PurchaseOrderId")
                         .IsUnique()
-                        .HasFilter("[PurchaseOrderId] IS NOT NULL AND [IsDeleted] = 0");
+                        .HasFilter("[PurchaseOrderId] IS NOT NULL AND [PurchaseReceiptId] IS NULL AND [IsDeleted] = 0 AND [Status] <> 5");
+
+                    b.HasIndex("TenantAccountId", "PurchaseReceiptId")
+                        .IsUnique()
+                        .HasFilter("[PurchaseReceiptId] IS NOT NULL AND [IsDeleted] = 0 AND [Status] <> 5");
 
                     b.HasIndex("TenantAccountId", "ReturnId")
                         .IsUnique()

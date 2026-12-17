@@ -295,8 +295,10 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
     public async Task<ActionResult<InvoiceDto>> CreateFromPurchaseOrder(
         Guid purchaseOrderId,
         [FromBody] CreateInvoiceFromOrderRequest request,
+        [FromQuery] Guid? receiptId,
         CancellationToken cancellationToken)
     {
+        if (!Enum.IsDefined(request.InvoiceType)) return BadRequest("Geçerli bir fatura tipi seçin.");
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var order = await dbContext.PurchaseOrders
             .Include(x => x.Items)
@@ -312,15 +314,17 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return BadRequest("Only approved purchase orders can be invoiced.");
         }
 
-        if (order.ReceiveSeparately && order.Items.Any(item => item.ReceivedQuantity < item.Quantity))
+        if (!receiptId.HasValue && order.ReceiveSeparately && order.Items.Any(item => item.ReceivedQuantity < item.Quantity))
         {
             return Conflict("Siparişin tamamı teslim alındığında sipariş üzerinden fatura oluşturulabilir.");
         }
 
-        var alreadyExists = await dbContext.Invoices.AnyAsync(x => x.PurchaseOrderId == purchaseOrderId, cancellationToken);
+        var alreadyExists = await dbContext.Invoices.AnyAsync(x => x.PurchaseOrderId == purchaseOrderId &&
+            x.TenantAccountId == order.TenantAccountId && x.Status != InvoiceStatus.Cancelled &&
+            (receiptId == null || x.PurchaseReceiptId == null || x.PurchaseReceiptId == receiptId), cancellationToken);
         if (alreadyExists)
         {
-            return Conflict("An invoice for this purchase order already exists.");
+            return Conflict("Sipariş veya teslimat kalemleri zaten faturalanmış.");
         }
 
         var cari = await dbContext.CariAccounts.FirstOrDefaultAsync(x => x.Id == order.SupplierCariAccountId, cancellationToken);
@@ -329,7 +333,20 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return BadRequest("Supplier cari account not found.");
         }
 
-        var productIds = order.Items.Select(x => x.ProductId).Distinct().ToList();
+        var lines = order.Items.Select(item => new { item.ProductId, item.Quantity, item.UnitPrice }).ToList();
+        if (receiptId.HasValue)
+        {
+            var itemIds = order.Items.Select(item => item.Id).ToArray();
+            var moves = await dbContext.StockMovements.AsNoTracking()
+                .Where(move => move.TenantAccountId == order.TenantAccountId && move.PurchaseReceiptId == receiptId &&
+                    move.PurchaseOrderItemId.HasValue && itemIds.Contains(move.PurchaseOrderItemId.Value))
+                .ToListAsync(cancellationToken);
+            if (moves.Count == 0) return NotFound("Mal kabulü bulunamadı.");
+            if (moves.Any(move => move.Type == StockMovementType.Out)) return Conflict("Geri alınan mal kabulü faturalanamaz.");
+            lines = moves.Select(move => new { move.ProductId, move.Quantity, move.UnitPrice }).ToList();
+        }
+
+        var productIds = lines.Select(x => x.ProductId).Distinct().ToList();
         var products = await dbContext.Products
             .Where(x => productIds.Contains(x.Id))
             .ToDictionaryAsync(x => x.Id, cancellationToken);
@@ -346,6 +363,7 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             InvoiceCategory = InvoiceCategory.Alis,
             Status = InvoiceStatus.Draft,
             PurchaseOrderId = order.Id,
+            PurchaseReceiptId = receiptId,
             CariAccountId = cari.Id,
             CariAccountName = cari.Name,
             TaxNumber = NormalizeTaxNumber(request.TaxNumber),
@@ -355,7 +373,7 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             Notes = request.Notes
         };
 
-        invoice.Items = BuildItemsFromOrder(invoice.Id, order.Items, products, x => x.ProductId, x => x.Quantity, x => x.UnitPrice, out var subtotal, out var taxTotal, out var discountTotal, out var grandTotal);
+        invoice.Items = BuildItemsFromOrder(invoice.Id, lines, products, x => x.ProductId, x => x.Quantity, x => x.UnitPrice, out var subtotal, out var taxTotal, out var discountTotal, out var grandTotal);
         invoice.Subtotal = subtotal;
         invoice.TaxTotal = taxTotal;
         invoice.DiscountTotal = discountTotal;
@@ -429,7 +447,7 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return NotFound();
         }
 
-        if (invoice.WaybillId.HasValue || invoice.ReturnId.HasValue)
+        if (invoice.WaybillId.HasValue || invoice.ReturnId.HasValue || invoice.PurchaseReceiptId.HasValue)
             return Conflict("Kaynak belgeye bağlı taslağı değiştirmek için taslağı silip yeniden oluşturun.");
         if (invoice.Status != InvoiceStatus.Draft)
         {
@@ -901,7 +919,8 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             invoice.SalesOrderId,
             invoice.PurchaseOrderId,
             invoice.WaybillId,
-            invoice.ReturnId);
+            invoice.ReturnId,
+            invoice.PurchaseReceiptId);
     private static InvoiceItemDto MapItem(InvoiceItem item)
         => new(
             item.Id,

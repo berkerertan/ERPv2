@@ -698,6 +698,16 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         var key = Guid.NewGuid();
         (await Receive(key, 4)).EnsureSuccessStatusCode();
         (await Receive(key, 4)).EnsureSuccessStatusCode();
+        var invoicePath = $"/api/invoices/from-purchase-order/{orderId}";
+        using var partialInvoice = await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new { invoiceNumber = "RCV-INV-P1" });
+        Assert.Equal(System.Net.HttpStatusCode.Created, partialInvoice.StatusCode);
+        using var invoice = JsonDocument.Parse(await partialInvoice.Content.ReadAsStringAsync());
+        Assert.Equal(key, invoice.RootElement.GetProperty("purchaseReceiptId").GetGuid());
+        Assert.Equal(20m, invoice.RootElement.GetProperty("subtotal").GetDecimal());
+        var partialInvoiceId = invoice.RootElement.GetProperty("id").GetGuid();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict,
+            (await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new { invoiceNumber = "RCV-INV-DUP" })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync($"{receipts}/{key}/reverse", null)).StatusCode);
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(key, 3)).StatusCode);
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(Guid.NewGuid(), 7)).StatusCode);
         using var partial = JsonDocument.Parse(await client.GetStringAsync(balancePath));
@@ -714,6 +724,14 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(productId, firstReceipt.GetProperty("productId").GetGuid());
         Assert.Equal(4m, firstReceipt.GetProperty("quantity").GetDecimal());
         Assert.Equal(5m, firstReceipt.GetProperty("unitPrice").GetDecimal());
+        Assert.Equal("RCV-INV-P1", history[1].GetProperty("invoiceNumber").GetString());
+        using var secondInvoice = await client.PostAsJsonAsync($"{invoicePath}?receiptId={finalKey}", new { invoiceNumber = "RCV-INV-P2" });
+        Assert.Equal(System.Net.HttpStatusCode.Created, secondInvoice.StatusCode);
+        using var invoice2 = JsonDocument.Parse(await secondInvoice.Content.ReadAsStringAsync());
+        Assert.Equal(30m, invoice2.RootElement.GetProperty("subtotal").GetDecimal());
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(invoicePath, new { invoiceNumber = "RCV-INV-FULL" })).StatusCode);
+        (await client.DeleteAsync($"/api/invoices/{partialInvoiceId}")).EnsureSuccessStatusCode();
+        (await client.DeleteAsync($"/api/invoices/{invoice2.RootElement.GetProperty("id").GetGuid()}")).EnsureSuccessStatusCode();
         using var debt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
         Assert.Equal(-50m, debt.RootElement.GetProperty("currentBalance").GetDecimal());
 

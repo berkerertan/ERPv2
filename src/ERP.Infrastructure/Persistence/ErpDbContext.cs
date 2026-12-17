@@ -887,7 +887,10 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasOne<Waybill>().WithMany().HasForeignKey(x => x.WaybillId).OnDelete(DeleteBehavior.Restrict);
             builder.HasIndex(x => new { x.TenantAccountId, x.ReturnId }).IsUnique().HasFilter("[ReturnId] IS NOT NULL AND [IsDeleted] = 0 AND [Status] <> 5");
             builder.HasOne<Return>().WithMany().HasForeignKey(x => x.ReturnId).OnDelete(DeleteBehavior.Restrict);
-            builder.HasIndex(x => new { x.TenantAccountId, x.PurchaseOrderId }).IsUnique().HasFilter("[PurchaseOrderId] IS NOT NULL AND [IsDeleted] = 0");
+            builder.HasIndex(x => new { x.TenantAccountId, x.PurchaseOrderId }).IsUnique()
+                .HasFilter("[PurchaseOrderId] IS NOT NULL AND [PurchaseReceiptId] IS NULL AND [IsDeleted] = 0 AND [Status] <> 5");
+            builder.HasIndex(x => new { x.TenantAccountId, x.PurchaseReceiptId }).IsUnique()
+                .HasFilter("[PurchaseReceiptId] IS NOT NULL AND [IsDeleted] = 0 AND [Status] <> 5");
             builder.Property(x => x.InvoiceNumber).HasMaxLength(40);
             builder.Property(x => x.CariAccountName).HasMaxLength(150).IsRequired();
             builder.Property(x => x.TaxNumber).HasMaxLength(20);

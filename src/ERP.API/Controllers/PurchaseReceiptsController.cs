@@ -23,7 +23,8 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
     public sealed record ReceiptRequest(Guid RequestId, IReadOnlyList<ReceiptLine> Lines);
     public sealed record PostedReceiptLine(Guid OrderLineId, Guid ProductId, decimal Quantity, decimal UnitPrice);
     public sealed record PostedReceipt(Guid Id, DateTime ReceivedAtUtc, DateTime? ReversedAtUtc,
-        IReadOnlyList<PostedReceiptLine> Lines, string? ReceivedByUserName, string? ReversedByUserName);
+        IReadOnlyList<PostedReceiptLine> Lines, string? ReceivedByUserName, string? ReversedByUserName,
+        string? InvoiceNumber);
 
     [HttpGet]
     public async Task<IActionResult> Get(Guid orderId, CancellationToken token)
@@ -33,6 +34,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
         if (order is null) return NotFound();
 
         var history = new List<PostedReceipt>();
+        string? orderInvoiceNumber = null;
         if (order.ReceiveSeparately)
         {
             var movements = await (from line in db.PurchaseOrderItems
@@ -57,12 +59,20 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
                 .ToListAsync(token);
             var actors = auditRows.GroupBy(row => (row.Path, row.HttpMethod)).ToDictionary(
                 group => group.Key, group => group.OrderByDescending(row => row.OccurredAtUtc).First().UserName);
+            var invoices = await db.Invoices.AsNoTracking().Where(invoice =>
+                    invoice.PurchaseOrderId == orderId && invoice.TenantAccountId == order.TenantAccountId &&
+                    invoice.Status != InvoiceStatus.Cancelled)
+                .Select(invoice => new { invoice.PurchaseReceiptId, invoice.InvoiceNumber }).ToListAsync(token);
+            orderInvoiceNumber = invoices.SingleOrDefault(invoice => !invoice.PurchaseReceiptId.HasValue)?.InvoiceNumber;
+            var receiptInvoices = invoices.Where(invoice => invoice.PurchaseReceiptId.HasValue)
+                .ToDictionary(invoice => invoice.PurchaseReceiptId!.Value, invoice => invoice.InvoiceNumber);
             history = movements.Where(row => row.Type == StockMovementType.In).GroupBy(row => row.ReceiptId)
                 .Select(group => new PostedReceipt(group.Key, DateTime.SpecifyKind(group.Min(row => row.MovementDateUtc), DateTimeKind.Utc),
                     reversals.TryGetValue(group.Key, out var reversedAt) ? reversedAt : null,
                     group.Select(row => row.Line).OrderBy(line => line.OrderLineId).ToList(),
                     actors.GetValueOrDefault((prefix + group.Key, ReceiveAction)),
-                    actors.GetValueOrDefault((prefix + group.Key, ReverseAction))))
+                    actors.GetValueOrDefault((prefix + group.Key, ReverseAction)),
+                    receiptInvoices.GetValueOrDefault(group.Key)))
                 .OrderByDescending(receipt => receipt.ReceivedAtUtc)
                 .ThenBy(receipt => receipt.Id)
                 .ToList();
@@ -75,6 +85,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
         return Ok(new
         {
             order.ReceiveSeparately,
+            orderInvoiceNumber,
             history,
             lines = order.Items.Select(item => new
             {
@@ -182,7 +193,9 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
             var received = movements.Where(move => move.Type == StockMovementType.In).ToList();
             if (received.Count == 0) return NotFound();
             if (movements.Any(move => move.Type == StockMovementType.Out)) return NoContent();
-            if (await db.Invoices.AnyAsync(invoice => invoice.PurchaseOrderId == orderId, token))
+            if (await db.Invoices.AnyAsync(invoice => invoice.PurchaseOrderId == orderId &&
+                invoice.TenantAccountId == order.TenantAccountId && invoice.Status != InvoiceStatus.Cancelled &&
+                (invoice.PurchaseReceiptId == null || invoice.PurchaseReceiptId == receiptId), token))
                 return Conflict("Faturaya bağlı mal kabulü geri alınamaz.");
 
             var required = received.GroupBy(move => move.ProductId)
