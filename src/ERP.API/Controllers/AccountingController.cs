@@ -16,6 +16,45 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 {
     private const decimal Tolerance = 0.01m;
 
+    public sealed record TrialBalanceRow(Guid AccountId, string Code, string Name, decimal OpeningBalance,
+        decimal Debit, decimal Credit, decimal ClosingBalance);
+
+    [HttpGet("trial-balance")]
+    public async Task<ActionResult<IReadOnlyList<TrialBalanceRow>>> GetTrialBalance(
+        [FromQuery] DateOnly? from, [FromQuery] DateOnly? to, CancellationToken token)
+    {
+        if (from > to) return BadRequest("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
+
+        var start = from?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var end = to.HasValue && to.Value != DateOnly.MaxValue
+            ? to.Value.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
+            : (DateTime?)null;
+        var lines = from line in dbContext.JournalEntryLines
+                    join entry in dbContext.JournalEntries on line.JournalEntryId equals entry.Id
+                    join account in dbContext.ChartOfAccounts on line.ChartOfAccountId equals account.Id
+                    where (entry.Status == JournalEntryStatus.Posted || entry.Status == JournalEntryStatus.Reversed)
+                        && line.TenantAccountId == entry.TenantAccountId && account.TenantAccountId == entry.TenantAccountId
+                        && (!end.HasValue || entry.EntryDateUtc < end.Value)
+                    select new
+                    {
+                        account.Id, account.Code, account.Name, line.Debit, line.Credit,
+                        InPeriod = !start.HasValue || entry.EntryDateUtc >= start.Value
+                    };
+
+        var balances = await lines.GroupBy(line => new { line.Id, line.Code, line.Name })
+            .Select(account => new
+            {
+                account.Key.Id, account.Key.Code, account.Key.Name,
+                Opening = account.Sum(line => line.InPeriod ? 0m : line.Debit - line.Credit),
+                Debit = account.Sum(line => line.InPeriod ? line.Debit : 0m),
+                Credit = account.Sum(line => line.InPeriod ? line.Credit : 0m)
+            })
+            .OrderBy(account => account.Code).ThenBy(account => account.Id)
+            .ToListAsync(token);
+        return Ok(balances.Select(account => new TrialBalanceRow(account.Id, account.Code, account.Name,
+            account.Opening, account.Debit, account.Credit, account.Opening + account.Debit - account.Credit)).ToList());
+    }
+
     [HttpGet("chart-of-accounts")]
     [ProducesResponseType(typeof(IReadOnlyList<ChartOfAccountDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<ChartOfAccountDto>>> GetChartOfAccounts(
@@ -384,6 +423,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
     [ProducesResponseType(typeof(Guid), StatusCodes.Status201Created)]
     public async Task<ActionResult<Guid>> ReverseJournalEntry(Guid id, [FromBody] ReverseJournalEntryRequest? request, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var entry = await dbContext.JournalEntries
             .Include(x => x.Lines)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
@@ -401,6 +441,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         var voucherNo = string.IsNullOrWhiteSpace(request?.VoucherNo)
             ? await GenerateReverseVoucherNoAsync(entry.VoucherNo, cancellationToken)
             : request.VoucherNo.Trim();
+        if (voucherNo.Length > 30) return BadRequest("Ters fiş numarası en fazla 30 karakter olabilir.");
 
         if (await dbContext.JournalEntries.AnyAsync(x => x.VoucherNo.ToLower() == voucherNo.ToLower(), cancellationToken))
         {
@@ -409,6 +450,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 
         var reverseEntry = new JournalEntry
         {
+            TenantAccountId = entry.TenantAccountId,
             VoucherNo = voucherNo,
             EntryDateUtc = DateTime.UtcNow,
             Status = JournalEntryStatus.Posted,
@@ -417,6 +459,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
                 : request!.Description!.Trim(),
             Lines = entry.Lines.Select(x => new JournalEntryLine
             {
+                TenantAccountId = entry.TenantAccountId,
                 ChartOfAccountId = x.ChartOfAccountId,
                 Debit = x.Credit,
                 Credit = x.Debit,
@@ -428,9 +471,8 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         entry.UpdatedAtUtc = DateTime.UtcNow;
 
         dbContext.JournalEntries.Add(reverseEntry);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return Created($"/api/accounting/journal-entries/{reverseEntry.Id}", reverseEntry.Id);
+        return await CommitJournalChange(transaction, cancellationToken,
+            Created($"/api/accounting/journal-entries/{reverseEntry.Id}", reverseEntry.Id));
     }
 
     [HttpDelete("journal-entries/{id:guid}")]
@@ -465,14 +507,14 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         return await CommitJournalChange(transaction, cancellationToken);
     }
 
-    private async Task<IActionResult> CommitJournalChange(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
-        CancellationToken token)
+    private async Task<ActionResult> CommitJournalChange(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken token, ActionResult? result = null)
     {
         try
         {
             await dbContext.SaveChangesAsync(token);
             await transaction.CommitAsync(token);
-            return NoContent();
+            return result ?? NoContent();
         }
         catch (Exception exception) when (exception.GetBaseException() is Microsoft.Data.SqlClient.SqlException { Number: 1205 })
         {
@@ -1295,7 +1337,9 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 
         for (var i = 1; i <= 999; i++)
         {
-            var candidate = $"{normalized}-REV{i:000}";
+            var suffix = $"-REV{i:000}";
+            var prefix = normalized[..Math.Min(normalized.Length, 30 - suffix.Length)];
+            var candidate = prefix + suffix;
             var exists = await dbContext.JournalEntries.AnyAsync(x => x.VoucherNo == candidate, cancellationToken);
             if (!exists)
             {
@@ -1303,7 +1347,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
             }
         }
 
-        return $"{normalized}-REV-{DateTime.UtcNow:yyyyMMddHHmmss}";
+        return $"REV-{Guid.NewGuid():N}"[..30];
     }
 
     private async Task TryRollbackLinkedFinanceMovementAsync(Guid financeMovementId, Guid transactionId, CancellationToken cancellationToken)

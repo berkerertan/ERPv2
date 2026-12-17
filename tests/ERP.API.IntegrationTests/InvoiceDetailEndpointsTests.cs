@@ -99,7 +99,8 @@ public sealed class InvoiceDetailEndpointsTests
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
         var productId = await CreateProductAsync(client, "JRN-P", "Stok kalemi");
         var supplier = await CreateCariAsync(client, "JRN-S", "Tedarikçi");
-        var path = $"/api/invoices/{await CreateInvoiceAsync(client, productId, supplier, "JRN-I", category: 3)}";
+        var previousDay = DateTime.UtcNow.Date.AddDays(-1);
+        var path = $"/api/invoices/{await CreateInvoiceAsync(client, productId, supplier, "JRN-I", category: 3, issueDate: previousDay)}";
         var journalPath = path + "/purchase-journal";
         async Task<Guid> Account(string code, int type)
         {
@@ -135,8 +136,24 @@ public sealed class InvoiceDetailEndpointsTests
         (await client.DeleteAsync(entryPath)).EnsureSuccessStatusCode();
         var newId = await CreateJournal();
         Assert.NotEqual(id, newId);
+        const string trialBalance = "/api/accounting/trial-balance";
+        using var beforePosting = JsonDocument.Parse(await client.GetStringAsync(trialBalance));
+        Assert.DoesNotContain(beforePosting.RootElement.EnumerateArray(), row => row.GetProperty("accountId").GetGuid() == purchaseAccountId);
         (await client.PostAsync($"/api/accounting/journal-entries/{newId}/post", null)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.BadRequest, (await client.DeleteAsync($"/api/accounting/journal-entries/{newId}")).StatusCode);
+        using var reversal = await client.PostAsJsonAsync($"/api/accounting/journal-entries/{newId}/reverse", new { });
+        Assert.Equal(HttpStatusCode.Created, reversal.StatusCode);
+        using var complete = JsonDocument.Parse(await client.GetStringAsync(trialBalance));
+        var purchase = Assert.Single(complete.RootElement.EnumerateArray(), row => row.GetProperty("accountId").GetGuid() == purchaseAccountId);
+        Assert.Equal(10.50m, purchase.GetProperty("debit").GetDecimal());
+        Assert.Equal(10.50m, purchase.GetProperty("credit").GetDecimal());
+        Assert.Equal(0m, purchase.GetProperty("closingBalance").GetDecimal());
+        using var laterPeriod = JsonDocument.Parse(await client.GetStringAsync($"{trialBalance}?from={previousDay.AddDays(1):yyyy-MM-dd}"));
+        var opening = Assert.Single(laterPeriod.RootElement.EnumerateArray(), row => row.GetProperty("accountId").GetGuid() == purchaseAccountId);
+        Assert.Equal(10.50m, opening.GetProperty("openingBalance").GetDecimal());
+        Assert.Equal(0m, opening.GetProperty("debit").GetDecimal());
+        Assert.Equal(10.50m, opening.GetProperty("credit").GetDecimal());
+        Assert.Equal(0m, opening.GetProperty("closingBalance").GetDecimal());
     }
 
     [Fact]
@@ -207,7 +224,7 @@ public sealed class InvoiceDetailEndpointsTests
     }
 
     private static async Task<Guid> CreateInvoiceAsync(HttpClient client, Guid productId, Guid cariId, string invoiceNumber,
-        int category = 1, int invoiceType = 1)
+        int category = 1, int invoiceType = 1, DateTime? issueDate = null)
     {
         var response = await client.PostAsJsonAsync("/api/invoices", new
         {
@@ -216,7 +233,7 @@ public sealed class InvoiceDetailEndpointsTests
             invoiceCategory = category,
             cariAccountId = cariId,
             taxNumber = "1234567890",
-            issueDate = DateTime.UtcNow,
+            issueDate = issueDate ?? DateTime.UtcNow,
             currency = "TRY",
             items = new[]
             {
