@@ -776,9 +776,16 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         (await client.DeleteAsync($"/api/invoices/{invoice2.RootElement.GetProperty("id").GetGuid()}")).EnsureSuccessStatusCode();
         Assert.Equal(2, await UninvoicedReceiptCount());
         using var queue = JsonDocument.Parse(await client.GetStringAsync("/api/purchase-orders/uninvoiced-receipts"));
-        var oldest = Assert.Single(queue.RootElement.EnumerateArray()).GetProperty("oldestReceiptAtUtc").GetDateTime();
+        var queueEntry = Assert.Single(queue.RootElement.EnumerateArray());
+        var oldest = queueEntry.GetProperty("oldestReceiptAtUtc").GetDateTime();
         Assert.Equal(history[1].GetProperty("receivedAtUtc").GetDateTime(), oldest);
         Assert.Equal(DateTimeKind.Utc, oldest.Kind);
+        Assert.Equal(50m, queueEntry.GetProperty("pendingNetAmount").GetDecimal());
+        using var supplierQueue = JsonDocument.Parse(await client.GetStringAsync(
+            $"/api/purchase-orders/uninvoiced-receipts?warehouseId={warehouseId}&supplierId={supplierCariAccountId}"));
+        Assert.Equal(50m, Assert.Single(supplierQueue.RootElement.EnumerateArray()).GetProperty("pendingNetAmount").GetDecimal());
+        using var otherSupplier = JsonDocument.Parse(await client.GetStringAsync($"/api/purchase-orders/uninvoiced-receipts?supplierId={Guid.NewGuid()}"));
+        Assert.Empty(otherSupplier.RootElement.EnumerateArray());
         using var debt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
         Assert.Equal(-50m, debt.RootElement.GetProperty("currentBalance").GetDecimal());
 
