@@ -725,6 +725,9 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(4m, firstReceipt.GetProperty("quantity").GetDecimal());
         Assert.Equal(5m, firstReceipt.GetProperty("unitPrice").GetDecimal());
         Assert.Equal("RCV-INV-P1", history[1].GetProperty("invoiceNumber").GetString());
+        var invoiceReference = history[1].GetProperty("invoice");
+        Assert.Equal(partialInvoiceId, invoiceReference.GetProperty("id").GetGuid());
+        Assert.Equal(1, invoiceReference.GetProperty("invoiceType").GetInt32());
         using var secondInvoice = await client.PostAsJsonAsync($"{invoicePath}?receiptId={finalKey}", new { invoiceNumber = "RCV-INV-P2" });
         Assert.Equal(System.Net.HttpStatusCode.Created, secondInvoice.StatusCode);
         using var invoice2 = JsonDocument.Parse(await secondInvoice.Content.ReadAsStringAsync());

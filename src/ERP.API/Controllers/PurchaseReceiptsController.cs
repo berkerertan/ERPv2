@@ -22,9 +22,13 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
     public sealed record ReceiptLine(Guid OrderLineId, decimal Quantity);
     public sealed record ReceiptRequest(Guid RequestId, IReadOnlyList<ReceiptLine> Lines);
     public sealed record PostedReceiptLine(Guid OrderLineId, Guid ProductId, decimal Quantity, decimal UnitPrice);
+    public sealed record ReceiptInvoiceReference(Guid Id, string InvoiceNumber, InvoiceType InvoiceType);
     public sealed record PostedReceipt(Guid Id, DateTime ReceivedAtUtc, DateTime? ReversedAtUtc,
         IReadOnlyList<PostedReceiptLine> Lines, string? ReceivedByUserName, string? ReversedByUserName,
-        string? InvoiceNumber);
+        ReceiptInvoiceReference? Invoice)
+    {
+        public string? InvoiceNumber => Invoice?.InvoiceNumber;
+    }
 
     [HttpGet]
     public async Task<IActionResult> Get(Guid orderId, CancellationToken token)
@@ -34,7 +38,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
         if (order is null) return NotFound();
 
         var history = new List<PostedReceipt>();
-        string? orderInvoiceNumber = null;
+        ReceiptInvoiceReference? orderInvoice = null;
         if (order.ReceiveSeparately)
         {
             var movements = await (from line in db.PurchaseOrderItems
@@ -62,10 +66,14 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
             var invoices = await db.Invoices.AsNoTracking().Where(invoice =>
                     invoice.PurchaseOrderId == orderId && invoice.TenantAccountId == order.TenantAccountId &&
                     invoice.Status != InvoiceStatus.Cancelled)
-                .Select(invoice => new { invoice.PurchaseReceiptId, invoice.InvoiceNumber }).ToListAsync(token);
-            orderInvoiceNumber = invoices.SingleOrDefault(invoice => !invoice.PurchaseReceiptId.HasValue)?.InvoiceNumber;
+                .Select(invoice => new
+                {
+                    invoice.PurchaseReceiptId,
+                    Reference = new ReceiptInvoiceReference(invoice.Id, invoice.InvoiceNumber, invoice.InvoiceType)
+                }).ToListAsync(token);
+            orderInvoice = invoices.SingleOrDefault(invoice => !invoice.PurchaseReceiptId.HasValue)?.Reference;
             var receiptInvoices = invoices.Where(invoice => invoice.PurchaseReceiptId.HasValue)
-                .ToDictionary(invoice => invoice.PurchaseReceiptId!.Value, invoice => invoice.InvoiceNumber);
+                .ToDictionary(invoice => invoice.PurchaseReceiptId!.Value, invoice => invoice.Reference);
             history = movements.Where(row => row.Type == StockMovementType.In).GroupBy(row => row.ReceiptId)
                 .Select(group => new PostedReceipt(group.Key, DateTime.SpecifyKind(group.Min(row => row.MovementDateUtc), DateTimeKind.Utc),
                     reversals.TryGetValue(group.Key, out var reversedAt) ? reversedAt : null,
@@ -85,7 +93,8 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
         return Ok(new
         {
             order.ReceiveSeparately,
-            orderInvoiceNumber,
+            orderInvoice,
+            orderInvoiceNumber = orderInvoice?.InvoiceNumber,
             history,
             lines = order.Items.Select(item => new
             {
