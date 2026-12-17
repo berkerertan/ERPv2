@@ -673,6 +673,13 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         var path = $"/api/purchase-orders/{orderId}";
         (await client.PostAsync(path + "/approve?receiveSeparately=true", null)).EnsureSuccessStatusCode();
         var receipts = path + "/receipts";
+        async Task<bool> IsPendingReceipt()
+        {
+            using var list = JsonDocument.Parse(await client.GetStringAsync("/api/purchase-orders"));
+            return Assert.Single(list.RootElement.EnumerateArray(), row => row.GetProperty("id").GetGuid() == orderId)
+                .GetProperty("hasPendingReceipt").GetBoolean();
+        }
+        Assert.True(await IsPendingReceipt());
         using var initial = JsonDocument.Parse(await client.GetStringAsync(receipts));
         Assert.True(initial.RootElement.GetProperty("receiveSeparately").GetBoolean());
         var line = Assert.Single(initial.RootElement.GetProperty("lines").EnumerateArray());
@@ -697,6 +704,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(4m, Assert.Single(partial.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
         var finalKey = Guid.NewGuid();
         (await Receive(finalKey, 6)).EnsureSuccessStatusCode();
+        Assert.False(await IsPendingReceipt());
         using var complete = JsonDocument.Parse(await client.GetStringAsync(receipts));
         Assert.Equal(10m, Assert.Single(complete.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("received").GetDecimal());
         var history = complete.RootElement.GetProperty("history").EnumerateArray().ToArray();
@@ -717,6 +725,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         (await AdjustStock(7)).EnsureSuccessStatusCode();
         (await client.PostAsync(reversePath, null)).EnsureSuccessStatusCode();
         (await client.PostAsync(reversePath, null)).EnsureSuccessStatusCode();
+        Assert.True(await IsPendingReceipt());
         using var reversed = JsonDocument.Parse(await client.GetStringAsync(receipts));
         Assert.Equal(6m, Assert.Single(reversed.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("received").GetDecimal());
         Assert.Equal(JsonValueKind.String, reversed.RootElement.GetProperty("history")[1].GetProperty("reversedAtUtc").ValueKind);

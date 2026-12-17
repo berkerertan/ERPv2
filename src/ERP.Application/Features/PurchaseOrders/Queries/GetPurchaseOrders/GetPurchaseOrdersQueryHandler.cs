@@ -26,7 +26,8 @@ public sealed class GetPurchaseOrdersQueryHandler(IPurchaseOrderRepository purch
                 order.CancellationReason,
                 order.Items.Sum(item => item.Quantity * item.UnitPrice),
                 order.Items.Select(item => new PurchaseOrderItemDto(item.ProductId, item.Quantity, item.UnitPrice)).ToList(),
-                order.ReceiveSeparately))
+                order.ReceiveSeparately,
+                PurchaseOrderDto.IsAwaitingReceipt(order)))
             .ToList();
     }
 }

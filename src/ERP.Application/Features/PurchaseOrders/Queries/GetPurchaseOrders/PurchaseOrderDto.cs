@@ -19,4 +19,10 @@ public sealed record PurchaseOrderDto(
     string? CancellationReason,
     decimal TotalAmount,
     IReadOnlyList<PurchaseOrderItemDto> Items,
-    bool ReceiveSeparately = false);
+    bool ReceiveSeparately = false,
+    bool HasPendingReceipt = false)
+{
+    internal static bool IsAwaitingReceipt(ERP.Domain.Entities.PurchaseOrder order) =>
+        order.Status == OrderStatus.Approved && order.ReceiveSeparately &&
+        order.Items.Any(item => item.ReceivedQuantity < item.Quantity);
+}
