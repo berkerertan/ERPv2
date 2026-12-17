@@ -18,4 +18,5 @@ public sealed record PurchaseOrderDto(
     string? CancelledByUserName,
     string? CancellationReason,
     decimal TotalAmount,
-    IReadOnlyList<PurchaseOrderItemDto> Items);
+    IReadOnlyList<PurchaseOrderItemDto> Items,
+    bool ReceiveSeparately = false);

@@ -27,6 +27,7 @@ public sealed class GetPurchaseOrderByIdQueryHandler(IPurchaseOrderRepository pu
             order.CancelledByUserName,
             order.CancellationReason,
             order.Items.Sum(item => item.Quantity * item.UnitPrice),
-            order.Items.Select(item => new PurchaseOrderItemDto(item.ProductId, item.Quantity, item.UnitPrice)).ToList());
+            order.Items.Select(item => new PurchaseOrderItemDto(item.ProductId, item.Quantity, item.UnitPrice)).ToList(),
+            order.ReceiveSeparately);
     }
 }

@@ -141,13 +141,14 @@ public sealed class PurchaseOrdersController(IMediator mediator, ErpDbContext db
 
     [HttpPost("{id:guid}/approve")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public async Task<IActionResult> Approve(Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> Approve(Guid id, [FromQuery] bool receiveSeparately, CancellationToken cancellationToken)
     {
         return await SaveOrderChange(
             new ApprovePurchaseOrderCommand(
                 id,
                 GetCurrentUserId(),
-                User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name),
+                User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name,
+                receiveSeparately),
             cancellationToken);
     }
 

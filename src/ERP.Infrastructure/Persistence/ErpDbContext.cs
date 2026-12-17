@@ -605,6 +605,10 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasIndex(x => x.InventoryCountSessionId);
             builder.HasIndex(x => new { x.TenantAccountId, x.TransferRequestId, x.Reason })
                 .IsUnique().HasFilter("[TransferRequestId] IS NOT NULL");
+            builder.HasIndex(x => new { x.TenantAccountId, x.PurchaseReceiptId, x.PurchaseOrderItemId })
+                .IsUnique().HasFilter("[PurchaseReceiptId] IS NOT NULL");
+            builder.HasOne<PurchaseOrderItem>().WithMany().HasForeignKey(x => x.PurchaseOrderItemId)
+                .OnDelete(DeleteBehavior.Restrict);
             builder.HasIndex(x => new { x.TenantAccountId, x.ReversesTransferId, x.Reason })
                 .IsUnique().HasFilter("[ReversesTransferId] IS NOT NULL");
             builder.Property(x => x.Quantity).HasPrecision(18, 3);
@@ -716,6 +720,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         {
             builder.ToTable("PurchaseOrderItems");
             builder.Property(x => x.Quantity).HasPrecision(18, 3);
+            builder.Property(x => x.ReceivedQuantity).HasPrecision(18, 3);
             builder.Property(x => x.UnitPrice).HasPrecision(18, 2);
             builder.HasOne<Product>()
                 .WithMany()

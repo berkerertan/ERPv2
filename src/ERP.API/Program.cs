@@ -467,6 +467,20 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                         ON StockMovements(TenantAccountId, ReversesTransferId, Reason) WHERE ReversesTransferId IS NOT NULL;
                     """);
             }
+            var purchaseReceiptColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('StockMovements') WHERE name = 'PurchaseReceiptId'").SingleAsync();
+            if (purchaseReceiptColumn == 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE PurchaseOrders ADD COLUMN ReceiveSeparately INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE PurchaseOrderItems ADD COLUMN ReceivedQuantity TEXT NOT NULL DEFAULT '0.0';
+                    ALTER TABLE StockMovements ADD COLUMN PurchaseOrderItemId TEXT NULL REFERENCES PurchaseOrderItems(Id);
+                    ALTER TABLE StockMovements ADD COLUMN PurchaseReceiptId TEXT NULL;
+                    CREATE INDEX IX_StockMovements_PurchaseOrderItemId ON StockMovements(PurchaseOrderItemId);
+                    CREATE UNIQUE INDEX IX_StockMovements_TenantAccountId_PurchaseReceiptId_PurchaseOrderItemId
+                        ON StockMovements(TenantAccountId, PurchaseReceiptId, PurchaseOrderItemId) WHERE PurchaseReceiptId IS NOT NULL;
+                    """);
+            }
             await transaction.CommitAsync();
             return;
         }

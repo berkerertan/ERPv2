@@ -52,10 +52,11 @@ public sealed class GetPurchaseRecommendationsQueryHandler(
             .ToDictionary(group => group.Key, group => group.Sum(x => x.Quantity));
 
         var incomingDraftByProduct = purchaseOrders
-            .Where(x => x.Status == OrderStatus.Draft && x.WarehouseId == request.WarehouseId)
+            .Where(x => x.WarehouseId == request.WarehouseId &&
+                (x.Status == OrderStatus.Draft || x.Status == OrderStatus.Approved && x.ReceiveSeparately))
             .SelectMany(x => x.Items)
             .GroupBy(x => x.ProductId)
-            .ToDictionary(group => group.Key, group => group.Sum(x => x.Quantity));
+            .ToDictionary(group => group.Key, group => group.Sum(x => x.Quantity - x.ReceivedQuantity));
 
         var latestApprovedPurchaseByProduct = purchaseOrders
             .Where(x => x.Status == OrderStatus.Approved)
@@ -267,7 +268,7 @@ public sealed class GetPurchaseRecommendationsQueryHandler(
 
         if (incomingDraft > 0)
         {
-            parts.Add($"Taslak siparis yolda: {incomingDraft:0.###}");
+            parts.Add($"Beklenen satın alma miktarı: {incomingDraft:0.###}");
         }
 
         if (supplierLeadTimeDays > 0)

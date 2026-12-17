@@ -311,6 +311,11 @@ public sealed class InvoicesController(ErpDbContext dbContext) : ControllerBase
             return BadRequest("Only approved purchase orders can be invoiced.");
         }
 
+        if (order.ReceiveSeparately && order.Items.Any(item => item.ReceivedQuantity < item.Quantity))
+        {
+            return Conflict("Siparişin tamamı teslim alındığında sipariş üzerinden fatura oluşturulabilir.");
+        }
+
         var alreadyExists = await dbContext.Invoices.AnyAsync(x => x.PurchaseOrderId == purchaseOrderId, cancellationToken);
         if (alreadyExists)
         {

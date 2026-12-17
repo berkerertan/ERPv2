@@ -653,6 +653,54 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task DeferredPurchaseApprovalPostsOnlyReceivedQuantities()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var warehouseId = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var productId = await CreateProductAsync(client, "RCV-P", "Palet");
+        using var supplier = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "RCV-S", name = "Tedarikçi", type = 2 });
+        supplier.EnsureSuccessStatusCode();
+        var supplierCariAccountId = await DeserializeGuidAsync(supplier);
+        using var order = await client.PostAsJsonAsync("/api/purchase-orders", new
+        {
+            orderNo = "RCV-PO", warehouseId, supplierCariAccountId,
+            items = new[] { new { productId, quantity = 10, unitPrice = 5 } }
+        });
+        order.EnsureSuccessStatusCode();
+        var path = $"/api/purchase-orders/{await DeserializeGuidAsync(order)}";
+        (await client.PostAsync(path + "/approve?receiveSeparately=true", null)).EnsureSuccessStatusCode();
+        var receipts = path + "/receipts";
+        using var initial = JsonDocument.Parse(await client.GetStringAsync(receipts));
+        Assert.True(initial.RootElement.GetProperty("receiveSeparately").GetBoolean());
+        var line = Assert.Single(initial.RootElement.GetProperty("lines").EnumerateArray());
+        var orderLineId = line.GetProperty("orderLineId").GetGuid();
+        Assert.Equal(0m, line.GetProperty("received").GetDecimal());
+        var balancePath = $"/api/stock-movements/balances?warehouseId={warehouseId}";
+        using var noStock = JsonDocument.Parse(await client.GetStringAsync(balancePath));
+        Assert.Empty(noStock.RootElement.EnumerateArray());
+        var supplierPath = $"/api/cari-accounts/{supplierCariAccountId}";
+        using var noDebt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(0m, noDebt.RootElement.GetProperty("currentBalance").GetDecimal());
+
+        Task<HttpResponseMessage> Receive(Guid requestId, decimal quantity) =>
+            client.PostAsJsonAsync(receipts, new { requestId, lines = new[] { new { orderLineId, quantity } } });
+        var key = Guid.NewGuid();
+        (await Receive(key, 4)).EnsureSuccessStatusCode();
+        (await Receive(key, 4)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(key, 3)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(Guid.NewGuid(), 7)).StatusCode);
+        using var partial = JsonDocument.Parse(await client.GetStringAsync(balancePath));
+        Assert.Equal(4m, Assert.Single(partial.RootElement.EnumerateArray()).GetProperty("balance").GetDecimal());
+        (await Receive(Guid.NewGuid(), 6)).EnsureSuccessStatusCode();
+        using var complete = JsonDocument.Parse(await client.GetStringAsync(receipts));
+        Assert.Equal(10m, Assert.Single(complete.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("received").GetDecimal());
+        using var debt = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(-50m, debt.RootElement.GetProperty("currentBalance").GetDecimal());
+    }
+
+    [Fact]
     public async Task PurchaseApprovalRollsBackWhenNotificationCannotBeSaved()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

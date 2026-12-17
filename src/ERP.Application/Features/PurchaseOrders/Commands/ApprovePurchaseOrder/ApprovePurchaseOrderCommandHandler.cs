@@ -30,22 +30,13 @@ public sealed class ApprovePurchaseOrderCommandHandler(
             ?? throw new NotFoundException("Supplier cari account not found.");
 
         var approvedAtUtc = DateTime.UtcNow;
-        await stockMovementRepository.AddRangeAsync(order.Items.Select(item => new StockMovement
-        {
-            WarehouseId = order.WarehouseId,
-            ProductId = item.ProductId,
-            Type = StockMovementType.In,
-            Reason = StockMovementReason.PurchaseApproval,
-            Quantity = item.Quantity,
-            UnitPrice = item.UnitPrice,
-            ReferenceNo = order.OrderNo,
-            MovementDateUtc = approvedAtUtc
-        }), cancellationToken);
-
         var total = order.Items.Sum(x => x.Quantity * x.UnitPrice);
-        supplierCari.CurrentBalance -= total;
-        await cariAccountRepository.UpdateAsync(supplierCari, cancellationToken);
+        if (!request.ReceiveSeparately)
+        {
+            await PostStockAndSupplierBalance(order, supplierCari, total, approvedAtUtc, cancellationToken);
+        }
 
+        order.ReceiveSeparately = request.ReceiveSeparately;
         order.Status = OrderStatus.Approved;
         order.ApprovedAtUtc = approvedAtUtc;
         order.ApprovedByUserId = request.ApprovedByUserId;
@@ -72,6 +63,25 @@ public sealed class ApprovePurchaseOrderCommandHandler(
             $"{order.OrderNo} numarali siparis onaylandi. Tedarikci: {supplierCari.Name}. Toplam: {total:N2} TRY.",
             "/purchase-orders",
             cancellationToken);
+    }
+
+    private async Task PostStockAndSupplierBalance(PurchaseOrder order, CariAccount supplierCari, decimal total,
+        DateTime approvedAtUtc, CancellationToken cancellationToken)
+    {
+        await stockMovementRepository.AddRangeAsync(order.Items.Select(item => new StockMovement
+        {
+            WarehouseId = order.WarehouseId,
+            ProductId = item.ProductId,
+            Type = StockMovementType.In,
+            Reason = StockMovementReason.PurchaseApproval,
+            Quantity = item.Quantity,
+            UnitPrice = item.UnitPrice,
+            ReferenceNo = order.OrderNo,
+            MovementDateUtc = approvedAtUtc
+        }), cancellationToken);
+
+        supplierCari.CurrentBalance -= total;
+        await cariAccountRepository.UpdateAsync(supplierCari, cancellationToken);
     }
 
     private static string? NormalizeText(string? value, int maxLength)

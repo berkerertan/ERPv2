@@ -8,6 +8,8 @@ public sealed class StockMovement : TenantOwnedEntity
     public Guid? InventoryCountSessionId { get; set; }
     public Guid? TransferRequestId { get; set; }
     public Guid? ReversesTransferId { get; set; }
+    public Guid? PurchaseOrderItemId { get; set; }
+    public Guid? PurchaseReceiptId { get; set; }
     public Guid WarehouseId { get; set; }
     public Guid ProductId { get; set; }
     public StockMovementType Type { get; set; }
