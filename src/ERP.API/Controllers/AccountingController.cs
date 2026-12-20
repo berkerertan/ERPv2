@@ -6,6 +6,8 @@ using ERP.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
+using System.Text;
 
 namespace ERP.API.Controllers;
 
@@ -61,7 +63,11 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         [FromQuery] DateOnly? from, [FromQuery] DateOnly? to, CancellationToken token)
     {
         if (from > to) return BadRequest("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
+        return Ok(await ReadTrialBalance(from, to, token));
+    }
 
+    private async Task<IReadOnlyList<TrialBalanceRow>> ReadTrialBalance(DateOnly? from, DateOnly? to, CancellationToken token)
+    {
         var start = from?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
         var end = EndExclusive(to);
         var lines = PostedAccountLines().Where(line => !end.HasValue || line.EntryDateUtc < end.Value);
@@ -76,10 +82,90 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
             })
             .OrderBy(account => account.Code).ThenBy(account => account.Id)
             .ToListAsync(token);
-        return Ok(balances.Select(account => new TrialBalanceRow(account.Id, account.Code, account.Name,
+        return balances.Select(account => new TrialBalanceRow(account.Id, account.Code, account.Name,
             account.Opening, account.Debit, account.Credit, account.Opening + account.Debit - account.Credit,
-            account.AccountType)).ToList());
+            account.AccountType)).ToList();
     }
+
+    [HttpGet("trial-balance/export")]
+    public async Task<IActionResult> ExportTrialBalance([FromQuery] DateOnly? from, [FromQuery] DateOnly? to, CancellationToken token)
+    {
+        if (from > to) return BadRequest("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
+        var rows = await ReadTrialBalance(from, to, token);
+        await using var writer = OpenAccountingCsv("mizan.csv");
+        await writer.WriteLineAsync("Hesap Kodu;Hesap Adı;Hesap Türü;Devir;Borç;Alacak;Kapanış".AsMemory(), token);
+        foreach (var row in rows)
+        {
+            var record = string.Join(';', CsvText(row.Code), CsvText(row.Name), CsvText(AccountTypeLabel(row.AccountType)),
+                CsvAmount(row.OpeningBalance), CsvAmount(row.Debit), CsvAmount(row.Credit), CsvAmount(row.ClosingBalance));
+            await writer.WriteLineAsync(record.AsMemory(), token);
+        }
+        return new EmptyResult();
+    }
+
+    [HttpGet("chart-of-accounts/{id:guid}/ledger/export")]
+    public async Task<IActionResult> ExportAccountLedger(Guid id, [FromQuery] DateOnly? from, [FromQuery] DateOnly? to,
+        CancellationToken token)
+    {
+        if (from > to) return BadRequest("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await dbContext.ChartOfAccounts.AsNoTracking().Where(row => row.Id == id)
+            .Select(row => new { row.Code, row.Name }).SingleOrDefaultAsync(token);
+        if (account is null) return NotFound();
+
+        var start = from?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var end = EndExclusive(to);
+        var lines = PostedAccountLines().Where(line => line.AccountId == id);
+        var balance = start.HasValue ? await lines.Where(line => line.EntryDateUtc < start.Value)
+            .SumAsync(line => (decimal?)(line.Debit - line.Credit), token) ?? 0m : 0m;
+        var period = lines.Where(line => (!start.HasValue || line.EntryDateUtc >= start.Value) &&
+                (!end.HasValue || line.EntryDateUtc < end.Value))
+            .OrderBy(line => line.EntryDateUtc).ThenBy(line => line.JournalEntryId).ThenBy(line => line.LineId);
+
+        await using var writer = OpenAccountingCsv($"hesap-ekstresi-{id:N}.csv");
+        await writer.WriteLineAsync("Hesap Kodu;Hesap Adı;Tarih (UTC);Fiş No;Açıklama;Borç;Alacak;Bakiye".AsMemory(), token);
+        await writer.WriteLineAsync(string.Join(';', CsvText(account.Code), CsvText(account.Name), "", "",
+            CsvText("Devir"), CsvAmount(0m), CsvAmount(0m), CsvAmount(balance)).AsMemory(), token);
+        await foreach (var line in period.AsAsyncEnumerable().WithCancellation(token))
+        {
+            balance += line.Debit - line.Credit;
+            var record = string.Join(';', CsvText(account.Code), CsvText(account.Name),
+                line.EntryDateUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                CsvText(line.VoucherNo), CsvText(line.Description), CsvAmount(line.Debit), CsvAmount(line.Credit), CsvAmount(balance));
+            await writer.WriteLineAsync(record.AsMemory(), token);
+        }
+        await transaction.CommitAsync(token);
+        return new EmptyResult();
+    }
+
+    private StreamWriter OpenAccountingCsv(string fileName)
+    {
+        Response.ContentType = "text/csv; charset=utf-8";
+        Response.Headers.ContentDisposition = $"attachment; filename=\"{fileName}\"";
+        return new StreamWriter(Response.Body, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true),
+            bufferSize: 16 * 1024, leaveOpen: true);
+    }
+
+    private static string CsvAmount(decimal amount) => amount.ToString("0.00", CultureInfo.GetCultureInfo("tr-TR"));
+
+    private static string CsvText(string? text)
+    {
+        var value = (text ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+        if (value.TrimStart().StartsWith('=') || value.TrimStart().StartsWith('+') ||
+            value.TrimStart().StartsWith('-') || value.TrimStart().StartsWith('@'))
+            value = "'" + value;
+        return $"\"{value.Replace("\"", "\"\"")}\"";
+    }
+
+    private static string AccountTypeLabel(AccountType type) => type switch
+    {
+        AccountType.Asset => "Varlık",
+        AccountType.Liability => "Borç",
+        AccountType.Equity => "Özkaynak",
+        AccountType.Revenue => "Gelir",
+        AccountType.Expense => "Gider",
+        _ => type.ToString()
+    };
 
     [HttpGet("chart-of-accounts/{id:guid}/ledger")]
     public async Task<ActionResult<AccountLedgerPage>> GetAccountLedger(Guid id, [FromQuery] DateOnly? from,

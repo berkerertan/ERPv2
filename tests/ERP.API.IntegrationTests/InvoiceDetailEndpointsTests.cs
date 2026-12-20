@@ -167,6 +167,13 @@ public sealed class InvoiceDetailEndpointsTests
         using var ledgerPeriod = JsonDocument.Parse(await client.GetStringAsync($"{ledgerPath}?from={previousDay.AddDays(1):yyyy-MM-dd}"));
         Assert.Equal(10.50m, ledgerPeriod.RootElement.GetProperty("openingBalance").GetDecimal());
         Assert.Equal(0m, Assert.Single(ledgerPeriod.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("balance").GetDecimal());
+        using var exported = await client.GetAsync(ledgerPath + "/export");
+        exported.EnsureSuccessStatusCode();
+        Assert.Equal("text/csv", exported.Content.Headers.ContentType?.MediaType);
+        var csv = await exported.Content.ReadAsStringAsync();
+        Assert.Contains("Tarih (UTC);Fiş No", csv);
+        Assert.Contains(";10,50;0,00;10,50", csv);
+        Assert.Contains(";0,00;10,50;0,00", csv);
     }
 
     [Fact]
@@ -177,7 +184,8 @@ public sealed class InvoiceDetailEndpointsTests
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
         async Task<Guid> Account(string code, int type)
         {
-            using var response = await client.PostAsJsonAsync("/api/accounting/chart-of-accounts", new { code, name = code, type });
+            using var response = await client.PostAsJsonAsync("/api/accounting/chart-of-accounts",
+                new { code, name = type == 5 ? "=2+2" : code, type });
             response.EnsureSuccessStatusCode();
             return await DeserializeGuidAsync(response);
         }
@@ -210,6 +218,11 @@ public sealed class InvoiceDetailEndpointsTests
         Assert.Equal(-100m, rows[revenue].GetProperty("openingBalance").GetDecimal());
         Assert.Equal(150m, rows[revenue].GetProperty("credit").GetDecimal());
         Assert.Equal(60m, rows[expense].GetProperty("debit").GetDecimal());
+        using var exported = await client.GetAsync($"/api/accounting/trial-balance/export?from={today:yyyy-MM-dd}&to={today:yyyy-MM-dd}");
+        exported.EnsureSuccessStatusCode();
+        Assert.Equal("text/csv", exported.Content.Headers.ContentType?.MediaType);
+        var csv = await exported.Content.ReadAsStringAsync();
+        Assert.Contains("\"770.551\";\"'=2+2\";\"Gider\";0,00;60,00;0,00;60,00", csv);
     }
 
     [Fact]
