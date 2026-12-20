@@ -751,6 +751,19 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         (await client.PostAsync(partialInvoicePath + "/record-purchase", null)).EnsureSuccessStatusCode();
         using var reconciledSupplier = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
         Assert.Equal(-21.60m, reconciledSupplier.RootElement.GetProperty("currentBalance").GetDecimal());
+        var purchasesPath = supplierPath + "/supplier-purchases?pageSize=1";
+        using var overview = JsonDocument.Parse(await client.GetStringAsync(purchasesPath));
+        Assert.Equal(-21.60m, overview.RootElement.GetProperty("account").GetProperty("currentBalance").GetDecimal());
+        var purchaseRow = Assert.Single(overview.RootElement.GetProperty("orders").EnumerateArray());
+        Assert.Equal(orderId, purchaseRow.GetProperty("id").GetGuid());
+        Assert.Equal(50m, purchaseRow.GetProperty("orderedAmount").GetDecimal());
+        Assert.Equal(20m, purchaseRow.GetProperty("receivedCost").GetDecimal());
+        Assert.Equal(1.60m, purchaseRow.GetProperty("invoiceAdjustment").GetDecimal());
+        Assert.Equal(21.60m, purchaseRow.GetProperty("accruedPayable").GetDecimal());
+        using var otherSupplierClient = factory.CreateClient();
+        otherSupplierClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            await LoginAsync(otherSupplierClient, "demo.tier2", "Test123!"));
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await otherSupplierClient.GetAsync(purchasesPath)).StatusCode);
         (await client.PostAsJsonAsync(partialInvoicePath + "/reopen-purchase", new { reason = "Taslak düzeltme" })).EnsureSuccessStatusCode();
         using var reopenedSupplier = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
         Assert.Equal(-20m, reopenedSupplier.RootElement.GetProperty("currentBalance").GetDecimal());

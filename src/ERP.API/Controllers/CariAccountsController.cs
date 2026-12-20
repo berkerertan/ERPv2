@@ -214,6 +214,50 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         return Ok(new CariAccountDetailsResponse(account, items));
     }
 
+    public sealed record SupplierPurchaseOrderRow(Guid Id, string OrderNo, DateTime OrderDateUtc, OrderStatus Status,
+        decimal OrderedAmount, decimal ReceivedCost, decimal InvoiceAdjustment, decimal AccruedPayable, bool HasPendingReceipt);
+    public sealed record SupplierPurchaseOverview(CariAccountDto Account, int Page, bool HasMore,
+        IReadOnlyList<SupplierPurchaseOrderRow> Orders);
+
+    [HttpGet("{id:guid}/supplier-purchases")]
+    public async Task<ActionResult<SupplierPurchaseOverview>> GetSupplierPurchases(Guid id,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken token = default)
+    {
+        if (page < 1 || pageSize is < 1 or > 200 || (long)(page - 1) * pageSize > int.MaxValue)
+            return BadRequest("Geçerli bir sayfa ve 1–200 arasında satır sayısı girin.");
+        var supplier = await dbContext.CariAccounts.AsNoTracking().SingleOrDefaultAsync(account =>
+            account.Id == id && (account.Type == CariType.Supplier || account.Type == CariType.Both), token);
+        if (supplier is null) return NotFound();
+        var accountDto = new CariAccountDto(supplier.Id, supplier.Code, supplier.Name, supplier.Phone, supplier.Type,
+            supplier.RiskLimit, supplier.MaturityDays, supplier.SupplierLeadTimeDays, supplier.CurrentBalance);
+
+        var results = await dbContext.PurchaseOrders.AsNoTracking()
+            .Where(order => order.TenantAccountId == supplier.TenantAccountId && order.SupplierCariAccountId == id)
+            .OrderByDescending(order => order.OrderDateUtc).ThenBy(order => order.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize + 1)
+            .Select(order => new
+            {
+                order.Id, order.OrderNo, order.OrderDateUtc, order.Status, order.ReceiveSeparately, order.InvoiceBalanceAdjustment,
+                Ordered = order.Items.Sum(item => item.Quantity * item.UnitPrice),
+                Received = order.Items.Sum(item => item.ReceivedQuantity * item.UnitPrice),
+                HasPendingReceipt = order.Status == OrderStatus.Approved && order.ReceiveSeparately &&
+                    order.Items.Any(item => item.ReceivedQuantity < item.Quantity)
+            }).ToListAsync(token);
+
+        var rows = results.Take(pageSize).Select(order =>
+        {
+            var ordered = RoundSupplierAmount(order.Ordered);
+            var received = order.Status == OrderStatus.Approved
+                ? RoundSupplierAmount(order.ReceiveSeparately ? order.Received : order.Ordered) : 0m;
+            return new SupplierPurchaseOrderRow(order.Id, order.OrderNo,
+                DateTime.SpecifyKind(order.OrderDateUtc, DateTimeKind.Utc), order.Status, ordered, received,
+                order.InvoiceBalanceAdjustment, received + order.InvoiceBalanceAdjustment, order.HasPendingReceipt);
+        }).ToList();
+        return Ok(new SupplierPurchaseOverview(accountDto, page, results.Count > pageSize, rows));
+    }
+
+    private static decimal RoundSupplierAmount(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
+
     [HttpPost]
     [ProducesResponseType(typeof(Guid), StatusCodes.Status201Created)]
     public async Task<ActionResult<Guid>> Create([FromBody] CreateCariAccountRequest request, CancellationToken cancellationToken)
