@@ -170,6 +170,49 @@ public sealed class InvoiceDetailEndpointsTests
     }
 
     [Fact]
+    public async Task TrialBalanceIdentifiesRevenueAndExpensesForTheSelectedPeriod()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        async Task<Guid> Account(string code, int type)
+        {
+            using var response = await client.PostAsJsonAsync("/api/accounting/chart-of-accounts", new { code, name = code, type });
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var cash = await Account("100.551", 1);
+        var revenue = await Account("600.551", 4);
+        var expense = await Account("770.551", 5);
+        var today = DateTime.UtcNow.Date;
+        async Task Journal(string voucherNo, Guid debitAccount, Guid creditAccount, decimal amount, DateTime date, bool post)
+        {
+            using var response = await client.PostAsJsonAsync("/api/accounting/journal-entries", new
+            {
+                voucherNo, entryDateUtc = date, postOnCreate = post,
+                lines = new[]
+                {
+                    new { chartOfAccountId = debitAccount, debit = amount, credit = 0m },
+                    new { chartOfAccountId = creditAccount, debit = 0m, credit = amount }
+                }
+            });
+            response.EnsureSuccessStatusCode();
+        }
+        await Journal("PERIOD-PRIOR", cash, revenue, 100m, today.AddDays(-1), true);
+        await Journal("PERIOD-SALE", cash, revenue, 150m, today, true);
+        await Journal("PERIOD-COST", expense, cash, 60m, today, true);
+        await Journal("PERIOD-DRAFT", expense, cash, 200m, today, false);
+
+        using var report = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/trial-balance?from={today:yyyy-MM-dd}&to={today:yyyy-MM-dd}"));
+        var rows = report.RootElement.EnumerateArray().ToDictionary(row => row.GetProperty("accountId").GetGuid());
+        Assert.Equal(4, rows[revenue].GetProperty("accountType").GetInt32());
+        Assert.Equal(5, rows[expense].GetProperty("accountType").GetInt32());
+        Assert.Equal(-100m, rows[revenue].GetProperty("openingBalance").GetDecimal());
+        Assert.Equal(150m, rows[revenue].GetProperty("credit").GetDecimal());
+        Assert.Equal(60m, rows[expense].GetProperty("debit").GetDecimal());
+    }
+
+    [Fact]
     public async Task Invoice_Preview_Html_Should_Return_Html_Document()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

@@ -17,7 +17,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
     private const decimal Tolerance = 0.01m;
 
     public sealed record TrialBalanceRow(Guid AccountId, string Code, string Name, decimal OpeningBalance,
-        decimal Debit, decimal Credit, decimal ClosingBalance);
+        decimal Debit, decimal Credit, decimal ClosingBalance, AccountType AccountType);
     public sealed record AccountLedgerLine(Guid LineId, Guid JournalEntryId, string VoucherNo, DateTime EntryDateUtc,
         JournalEntryStatus Status, string? Description, decimal Debit, decimal Credit, decimal Balance,
         Guid? PurchaseInvoiceId, InvoiceType? PurchaseInvoiceType);
@@ -28,6 +28,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         public Guid AccountId { get; init; }
         public required string Code { get; init; }
         public required string Name { get; init; }
+        public AccountType AccountType { get; init; }
         public Guid LineId { get; init; }
         public Guid JournalEntryId { get; init; }
         public required string VoucherNo { get; init; }
@@ -46,7 +47,8 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
             && line.TenantAccountId == entry.TenantAccountId && account.TenantAccountId == entry.TenantAccountId
         select new PostedAccountLine
         {
-            AccountId = account.Id, Code = account.Code, Name = account.Name, LineId = line.Id, JournalEntryId = entry.Id,
+            AccountId = account.Id, Code = account.Code, Name = account.Name, AccountType = account.Type,
+            LineId = line.Id, JournalEntryId = entry.Id,
             VoucherNo = entry.VoucherNo, EntryDateUtc = entry.EntryDateUtc, Status = entry.Status,
             Description = line.Description ?? entry.Description, Debit = line.Debit, Credit = line.Credit
         };
@@ -64,10 +66,10 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         var end = EndExclusive(to);
         var lines = PostedAccountLines().Where(line => !end.HasValue || line.EntryDateUtc < end.Value);
 
-        var balances = await lines.GroupBy(line => new { line.AccountId, line.Code, line.Name })
+        var balances = await lines.GroupBy(line => new { line.AccountId, line.Code, line.Name, line.AccountType })
             .Select(account => new
             {
-                Id = account.Key.AccountId, account.Key.Code, account.Key.Name,
+                Id = account.Key.AccountId, account.Key.Code, account.Key.Name, account.Key.AccountType,
                 Opening = account.Sum(line => start.HasValue && line.EntryDateUtc < start.Value ? line.Debit - line.Credit : 0m),
                 Debit = account.Sum(line => !start.HasValue || line.EntryDateUtc >= start.Value ? line.Debit : 0m),
                 Credit = account.Sum(line => !start.HasValue || line.EntryDateUtc >= start.Value ? line.Credit : 0m)
@@ -75,7 +77,8 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
             .OrderBy(account => account.Code).ThenBy(account => account.Id)
             .ToListAsync(token);
         return Ok(balances.Select(account => new TrialBalanceRow(account.Id, account.Code, account.Name,
-            account.Opening, account.Debit, account.Credit, account.Opening + account.Debit - account.Credit)).ToList());
+            account.Opening, account.Debit, account.Credit, account.Opening + account.Debit - account.Credit,
+            account.AccountType)).ToList());
     }
 
     [HttpGet("chart-of-accounts/{id:guid}/ledger")]
