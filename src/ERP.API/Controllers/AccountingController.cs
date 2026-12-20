@@ -18,6 +18,41 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 
     public sealed record TrialBalanceRow(Guid AccountId, string Code, string Name, decimal OpeningBalance,
         decimal Debit, decimal Credit, decimal ClosingBalance);
+    public sealed record AccountLedgerLine(Guid LineId, Guid JournalEntryId, string VoucherNo, DateTime EntryDateUtc,
+        JournalEntryStatus Status, string? Description, decimal Debit, decimal Credit, decimal Balance,
+        Guid? PurchaseInvoiceId, InvoiceType? PurchaseInvoiceType);
+    public sealed record AccountLedgerPage(decimal OpeningBalance, int Page, bool HasMore, IReadOnlyList<AccountLedgerLine> Lines);
+
+    private sealed class PostedAccountLine
+    {
+        public Guid AccountId { get; init; }
+        public required string Code { get; init; }
+        public required string Name { get; init; }
+        public Guid LineId { get; init; }
+        public Guid JournalEntryId { get; init; }
+        public required string VoucherNo { get; init; }
+        public DateTime EntryDateUtc { get; init; }
+        public JournalEntryStatus Status { get; init; }
+        public string? Description { get; init; }
+        public decimal Debit { get; init; }
+        public decimal Credit { get; init; }
+    }
+
+    private IQueryable<PostedAccountLine> PostedAccountLines() =>
+        from line in dbContext.JournalEntryLines
+        join entry in dbContext.JournalEntries on line.JournalEntryId equals entry.Id
+        join account in dbContext.ChartOfAccounts on line.ChartOfAccountId equals account.Id
+        where (entry.Status == JournalEntryStatus.Posted || entry.Status == JournalEntryStatus.Reversed)
+            && line.TenantAccountId == entry.TenantAccountId && account.TenantAccountId == entry.TenantAccountId
+        select new PostedAccountLine
+        {
+            AccountId = account.Id, Code = account.Code, Name = account.Name, LineId = line.Id, JournalEntryId = entry.Id,
+            VoucherNo = entry.VoucherNo, EntryDateUtc = entry.EntryDateUtc, Status = entry.Status,
+            Description = line.Description ?? entry.Description, Debit = line.Debit, Credit = line.Credit
+        };
+
+    private static DateTime? EndExclusive(DateOnly? to) =>
+        to.HasValue && to.Value != DateOnly.MaxValue ? to.Value.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc) : null;
 
     [HttpGet("trial-balance")]
     public async Task<ActionResult<IReadOnlyList<TrialBalanceRow>>> GetTrialBalance(
@@ -26,33 +61,67 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         if (from > to) return BadRequest("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
 
         var start = from?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
-        var end = to.HasValue && to.Value != DateOnly.MaxValue
-            ? to.Value.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
-            : (DateTime?)null;
-        var lines = from line in dbContext.JournalEntryLines
-                    join entry in dbContext.JournalEntries on line.JournalEntryId equals entry.Id
-                    join account in dbContext.ChartOfAccounts on line.ChartOfAccountId equals account.Id
-                    where (entry.Status == JournalEntryStatus.Posted || entry.Status == JournalEntryStatus.Reversed)
-                        && line.TenantAccountId == entry.TenantAccountId && account.TenantAccountId == entry.TenantAccountId
-                        && (!end.HasValue || entry.EntryDateUtc < end.Value)
-                    select new
-                    {
-                        account.Id, account.Code, account.Name, line.Debit, line.Credit,
-                        InPeriod = !start.HasValue || entry.EntryDateUtc >= start.Value
-                    };
+        var end = EndExclusive(to);
+        var lines = PostedAccountLines().Where(line => !end.HasValue || line.EntryDateUtc < end.Value);
 
-        var balances = await lines.GroupBy(line => new { line.Id, line.Code, line.Name })
+        var balances = await lines.GroupBy(line => new { line.AccountId, line.Code, line.Name })
             .Select(account => new
             {
-                account.Key.Id, account.Key.Code, account.Key.Name,
-                Opening = account.Sum(line => line.InPeriod ? 0m : line.Debit - line.Credit),
-                Debit = account.Sum(line => line.InPeriod ? line.Debit : 0m),
-                Credit = account.Sum(line => line.InPeriod ? line.Credit : 0m)
+                Id = account.Key.AccountId, account.Key.Code, account.Key.Name,
+                Opening = account.Sum(line => start.HasValue && line.EntryDateUtc < start.Value ? line.Debit - line.Credit : 0m),
+                Debit = account.Sum(line => !start.HasValue || line.EntryDateUtc >= start.Value ? line.Debit : 0m),
+                Credit = account.Sum(line => !start.HasValue || line.EntryDateUtc >= start.Value ? line.Credit : 0m)
             })
             .OrderBy(account => account.Code).ThenBy(account => account.Id)
             .ToListAsync(token);
         return Ok(balances.Select(account => new TrialBalanceRow(account.Id, account.Code, account.Name,
             account.Opening, account.Debit, account.Credit, account.Opening + account.Debit - account.Credit)).ToList());
+    }
+
+    [HttpGet("chart-of-accounts/{id:guid}/ledger")]
+    public async Task<ActionResult<AccountLedgerPage>> GetAccountLedger(Guid id, [FromQuery] DateOnly? from,
+        [FromQuery] DateOnly? to, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken token = default)
+    {
+        if (from > to) return BadRequest("Başlangıç tarihi bitiş tarihinden sonra olamaz.");
+        if (page < 1 || pageSize is < 1 or > 200 || (long)(page - 1) * pageSize > int.MaxValue)
+            return BadRequest("Geçerli bir sayfa ve 1–200 arasında satır sayısı girin.");
+
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await dbContext.ChartOfAccounts.AsNoTracking().Where(row => row.Id == id)
+            .Select(row => new { row.TenantAccountId }).SingleOrDefaultAsync(token);
+        if (account is null) return NotFound();
+
+        var start = from?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var end = EndExclusive(to);
+        var lines = PostedAccountLines().Where(line => line.AccountId == id);
+        var opening = start.HasValue ? await lines.Where(line => line.EntryDateUtc < start.Value)
+            .SumAsync(line => (decimal?)(line.Debit - line.Credit), token) ?? 0m : 0m;
+        var period = lines.Where(line => (!start.HasValue || line.EntryDateUtc >= start.Value)
+                && (!end.HasValue || line.EntryDateUtc < end.Value))
+            .OrderBy(line => line.EntryDateUtc).ThenBy(line => line.JournalEntryId).ThenBy(line => line.LineId);
+        var offset = (page - 1) * pageSize;
+        var preceding = offset > 0 ? await period.Take(offset)
+            .SumAsync(line => (decimal?)(line.Debit - line.Credit), token) ?? 0m : 0m;
+        var batch = await period.Skip(offset).Take(pageSize + 1).ToListAsync(token);
+        var entryIds = batch.Take(pageSize).Select(line => (Guid?)line.JournalEntryId).Distinct().ToArray();
+        var invoices = await dbContext.Invoices.AsNoTracking().Where(invoice => invoice.PurchaseJournalEntryId.HasValue &&
+                invoice.TenantAccountId == account.TenantAccountId && entryIds.Contains(invoice.PurchaseJournalEntryId))
+            .Select(invoice => new { invoice.PurchaseJournalEntryId, invoice.Id, invoice.InvoiceType })
+            .ToDictionaryAsync(invoice => invoice.PurchaseJournalEntryId!.Value, token);
+
+        var balance = opening + preceding;
+        var rows = new List<AccountLedgerLine>();
+        foreach (var line in batch.Take(pageSize))
+        {
+            balance += line.Debit - line.Credit;
+            var invoice = invoices.GetValueOrDefault(line.JournalEntryId);
+            rows.Add(new AccountLedgerLine(line.LineId, line.JournalEntryId, line.VoucherNo,
+                DateTime.SpecifyKind(line.EntryDateUtc, DateTimeKind.Utc), line.Status, line.Description,
+                line.Debit, line.Credit, balance, invoice?.Id, invoice?.InvoiceType));
+        }
+
+        await transaction.CommitAsync(token);
+        return Ok(new AccountLedgerPage(opening, page, batch.Count > pageSize, rows));
     }
 
     [HttpGet("chart-of-accounts")]

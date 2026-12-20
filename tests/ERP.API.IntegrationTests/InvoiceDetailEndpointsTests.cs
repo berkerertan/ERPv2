@@ -154,6 +154,19 @@ public sealed class InvoiceDetailEndpointsTests
         Assert.Equal(0m, opening.GetProperty("debit").GetDecimal());
         Assert.Equal(10.50m, opening.GetProperty("credit").GetDecimal());
         Assert.Equal(0m, opening.GetProperty("closingBalance").GetDecimal());
+        var ledgerPath = $"/api/accounting/chart-of-accounts/{purchaseAccountId}/ledger";
+        using var firstPage = JsonDocument.Parse(await client.GetStringAsync($"{ledgerPath}?pageSize=1"));
+        Assert.True(firstPage.RootElement.GetProperty("hasMore").GetBoolean());
+        var firstLine = Assert.Single(firstPage.RootElement.GetProperty("lines").EnumerateArray());
+        Assert.Equal(10.50m, firstLine.GetProperty("balance").GetDecimal());
+        Assert.Equal(newId, firstLine.GetProperty("journalEntryId").GetGuid());
+        Assert.Equal(Guid.Parse(path.Split('/')[^1]), firstLine.GetProperty("purchaseInvoiceId").GetGuid());
+        using var secondPage = JsonDocument.Parse(await client.GetStringAsync($"{ledgerPath}?page=2&pageSize=1"));
+        Assert.False(secondPage.RootElement.GetProperty("hasMore").GetBoolean());
+        Assert.Equal(0m, Assert.Single(secondPage.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("balance").GetDecimal());
+        using var ledgerPeriod = JsonDocument.Parse(await client.GetStringAsync($"{ledgerPath}?from={previousDay.AddDays(1):yyyy-MM-dd}"));
+        Assert.Equal(10.50m, ledgerPeriod.RootElement.GetProperty("openingBalance").GetDecimal());
+        Assert.Equal(0m, Assert.Single(ledgerPeriod.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("balance").GetDecimal());
     }
 
     [Fact]
