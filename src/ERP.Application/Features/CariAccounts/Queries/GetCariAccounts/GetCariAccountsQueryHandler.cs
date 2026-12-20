@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Domain.Entities;
 using ERP.Domain.Enums;
 using MediatR;
@@ -21,7 +21,10 @@ public sealed class GetCariAccountsQueryHandler(ICariAccountRepository repositor
             query = query.Where(x =>
                 x.Code.Contains(search, StringComparison.OrdinalIgnoreCase)
                 || x.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || (x.Phone != null && x.Phone.Contains(search, StringComparison.OrdinalIgnoreCase)));
+                || (x.Phone != null && x.Phone.Contains(search, StringComparison.OrdinalIgnoreCase))
+                || (x.Email != null && x.Email.Contains(search, StringComparison.OrdinalIgnoreCase))
+                || (x.City != null && x.City.Contains(search, StringComparison.OrdinalIgnoreCase))
+                || (x.TaxNumber != null && x.TaxNumber.Contains(search, StringComparison.OrdinalIgnoreCase)));
         }
 
         if (request.Type.HasValue)
@@ -52,7 +55,14 @@ public sealed class GetCariAccountsQueryHandler(ICariAccountRepository repositor
                 x.RiskLimit,
                 x.MaturityDays,
                 x.SupplierLeadTimeDays,
-                x.CurrentBalance))
+                x.CurrentBalance,
+                x.Email,
+                x.Address,
+                x.TaxNumber,
+                x.TaxOffice,
+                x.City,
+                x.ContactPerson,
+                x.Notes))
             .ToList();
     }
 

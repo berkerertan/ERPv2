@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Exceptions;
 using ERP.Domain.Entities;
 using MediatR;
@@ -19,7 +19,14 @@ public sealed class CreateCariAccountCommandHandler(ICariAccountRepository repos
         {
             Code = request.Code,
             Name = request.Name,
-            Phone = NormalizePhone(request.Phone),
+            Phone = NormalizeText(request.Phone),
+            Email = NormalizeText(request.Email),
+            Address = NormalizeText(request.Address),
+            TaxNumber = NormalizeText(request.TaxNumber),
+            TaxOffice = NormalizeText(request.TaxOffice),
+            City = NormalizeText(request.City),
+            ContactPerson = NormalizeText(request.ContactPerson),
+            Notes = NormalizeText(request.Notes),
             Type = request.Type,
             RiskLimit = request.RiskLimit,
             MaturityDays = request.MaturityDays,
@@ -31,8 +38,8 @@ public sealed class CreateCariAccountCommandHandler(ICariAccountRepository repos
         return account.Id;
     }
 
-    private static string? NormalizePhone(string? phone)
+    private static string? NormalizeText(string? value)
     {
-        return string.IsNullOrWhiteSpace(phone) ? null : phone.Trim();
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 }

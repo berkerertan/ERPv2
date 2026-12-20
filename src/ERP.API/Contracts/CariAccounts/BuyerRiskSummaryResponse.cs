@@ -12,7 +12,15 @@ public sealed record BuyerRiskSummaryItemDto(
     decimal RiskUsageRate,
     string Severity,
     string? Phone,
-    int Type);
+    int Type,
+    int SupplierLeadTimeDays,
+    string? Email,
+    string? Address,
+    string? TaxNumber,
+    string? TaxOffice,
+    string? City,
+    string? ContactPerson,
+    string? Notes);
 
 public sealed record BuyerRiskSummaryResponse(
     int TotalBuyerCount,

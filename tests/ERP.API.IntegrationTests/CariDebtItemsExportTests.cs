@@ -10,6 +10,62 @@ namespace ERP.API.IntegrationTests;
 public sealed class CariDebtItemsExportTests
 {
     [Fact]
+    public async Task CariContactAndCommercialTermsPersistAcrossEdits()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        using var other = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        using var created = await client.PostAsJsonAsync("/api/cari-accounts", new
+        {
+            code = "CONTACT-1", name = "Test Cari", type = 3, riskLimit = 15000m, maturityDays = 30,
+            supplierLeadTimeDays = 12, phone = "0212 123 4567", email = "billing@example.com",
+            address = "Test adresi", taxNumber = "1234567890", taxOffice = "Test dairesi",
+            city = "İstanbul", contactPerson = "Test yetkilisi", notes = "İlk not"
+        });
+        created.EnsureSuccessStatusCode();
+        var id = await created.Content.ReadFromJsonAsync<Guid>();
+        var path = $"/api/cari-accounts/{id}";
+        using var update = await client.PutAsJsonAsync(path, new
+        {
+            code = "CONTACT-1", name = "Test Cari Güncel", type = 3, riskLimit = 20000m,
+            maturityDays = 45, supplierLeadTimeDays = 12, phone = "0212 123 4567", notes = "Yeni not"
+        });
+        update.EnsureSuccessStatusCode();
+        using var detail = JsonDocument.Parse(await client.GetStringAsync(path));
+        var record = detail.RootElement;
+        Assert.Equal("billing@example.com", record.GetProperty("email").GetString());
+        Assert.Equal("Test adresi", record.GetProperty("address").GetString());
+        Assert.Equal("1234567890", record.GetProperty("taxNumber").GetString());
+        Assert.Equal("Test dairesi", record.GetProperty("taxOffice").GetString());
+        Assert.Equal("İstanbul", record.GetProperty("city").GetString());
+        Assert.Equal("Test yetkilisi", record.GetProperty("contactPerson").GetString());
+        Assert.Equal("Yeni not", record.GetProperty("notes").GetString());
+        Assert.Equal(20000m, record.GetProperty("riskLimit").GetDecimal());
+        Assert.Equal(45, record.GetProperty("maturityDays").GetInt32());
+        Assert.Equal(12, record.GetProperty("supplierLeadTimeDays").GetInt32());
+        using var summary = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/buyers/risk-summary?q=CONTACT-1"));
+        Assert.Equal("billing@example.com", summary.RootElement.GetProperty("items")[0].GetProperty("email").GetString());
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.GetAsync(path)).StatusCode);
+        using var invalid = await client.PutAsJsonAsync(path, new
+        {
+            code = "CONTACT-1", name = "Test Cari", type = 3, riskLimit = 20000m, maturityDays = 45,
+            supplierLeadTimeDays = 12, email = "invalid-email", taxNumber = "123"
+        });
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var clear = await client.PutAsJsonAsync(path, new
+        {
+            code = "CONTACT-1", name = "Test Cari", type = 3, riskLimit = 20000m, maturityDays = 45,
+            supplierLeadTimeDays = 12, phone = "0212 123 4567", email = ""
+        });
+        clear.EnsureSuccessStatusCode();
+        using var cleared = JsonDocument.Parse(await client.GetStringAsync(path));
+        Assert.Equal(JsonValueKind.Null, cleared.RootElement.GetProperty("email").ValueKind);
+        Assert.Equal("Yeni not", cleared.RootElement.GetProperty("notes").GetString());
+    }
+
+    [Fact]
     public async Task BuyerRiskTotalsIncludeAccountsOutsideDisplayedLimit()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

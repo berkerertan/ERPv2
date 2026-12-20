@@ -22,6 +22,13 @@ public sealed class GetCariAccountByIdQueryHandler(ICariAccountRepository reposi
             account.RiskLimit,
             account.MaturityDays,
             account.SupplierLeadTimeDays,
-            account.CurrentBalance);
+            account.CurrentBalance,
+            account.Email,
+            account.Address,
+            account.TaxNumber,
+            account.TaxOffice,
+            account.City,
+            account.ContactPerson,
+            account.Notes);
     }
 }

@@ -113,6 +113,14 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
                 account.Code,
                 account.Name,
                 account.Phone,
+                account.SupplierLeadTimeDays,
+                account.Email,
+                account.Address,
+                account.TaxNumber,
+                account.TaxOffice,
+                account.City,
+                account.ContactPerson,
+                account.Notes,
                 account.Type,
                 account.CurrentBalance,
                 account.RiskLimit,
@@ -150,7 +158,15 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
                     riskUsageRate,
                     classification,
                     account.Phone,
-                    (int)account.Type);
+                    (int)account.Type,
+                    account.SupplierLeadTimeDays,
+                    account.Email,
+                    account.Address,
+                    account.TaxNumber,
+                    account.TaxOffice,
+                    account.City,
+                    account.ContactPerson,
+                    account.Notes);
             })
             .OrderByDescending(x => x.Severity == "critical")
             .ThenByDescending(x => x.OverdueAmount)
@@ -162,7 +178,10 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         var filtered = items.Where(item => (severity == null || item.Severity == severity) &&
             (string.IsNullOrEmpty(term) || item.CariAccountCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
              item.CariAccountName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-             (item.Phone?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false))).ToList();
+             (item.Phone?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+             (item.Email?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+             (item.City?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+             (item.TaxNumber?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false))).ToList();
         var offset = (page - 1) * pageSize;
 
         var response = new BuyerRiskSummaryResponse(
@@ -243,7 +262,8 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             account.Id == id && (account.Type == CariType.Supplier || account.Type == CariType.Both), token);
         if (supplier is null) return NotFound();
         var accountDto = new CariAccountDto(supplier.Id, supplier.Code, supplier.Name, supplier.Phone, supplier.Type,
-            supplier.RiskLimit, supplier.MaturityDays, supplier.SupplierLeadTimeDays, supplier.CurrentBalance);
+            supplier.RiskLimit, supplier.MaturityDays, supplier.SupplierLeadTimeDays, supplier.CurrentBalance,
+            supplier.Email, supplier.Address, supplier.TaxNumber, supplier.TaxOffice, supplier.City, supplier.ContactPerson, supplier.Notes);
 
         var results = await dbContext.PurchaseOrders.AsNoTracking()
             .Where(order => order.TenantAccountId == supplier.TenantAccountId && order.SupplierCariAccountId == id)
@@ -283,7 +303,14 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             request.RiskLimit,
             request.MaturityDays,
             request.SupplierLeadTimeDays,
-            request.Phone);
+            request.Phone,
+            request.Email,
+            request.Address,
+            request.TaxNumber,
+            request.TaxOffice,
+            request.City,
+            request.ContactPerson,
+            request.Notes);
 
         var id = await mediator.Send(command, cancellationToken);
         return Created($"/api/cari-accounts/{id}", id);
@@ -301,7 +328,14 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             request.RiskLimit,
             request.MaturityDays,
             request.SupplierLeadTimeDays,
-            request.Phone);
+            request.Phone,
+            request.Email,
+            request.Address,
+            request.TaxNumber,
+            request.TaxOffice,
+            request.City,
+            request.ContactPerson,
+            request.Notes);
 
         await mediator.Send(command, cancellationToken);
         return NoContent();

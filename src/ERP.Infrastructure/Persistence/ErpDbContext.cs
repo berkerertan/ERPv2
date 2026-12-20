@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Security;
+using ERP.Application.Abstractions.Security;
 using ERP.Domain.Common;
 using ERP.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -401,6 +401,13 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.Property(x => x.Code).HasMaxLength(25).IsRequired();
             builder.Property(x => x.Name).HasMaxLength(150).IsRequired();
             builder.Property(x => x.Phone).HasMaxLength(30);
+            builder.Property(x => x.Email).HasMaxLength(254);
+            builder.Property(x => x.Address).HasMaxLength(500);
+            builder.Property(x => x.TaxNumber).HasMaxLength(11);
+            builder.Property(x => x.TaxOffice).HasMaxLength(100);
+            builder.Property(x => x.City).HasMaxLength(100);
+            builder.Property(x => x.ContactPerson).HasMaxLength(150);
+            builder.Property(x => x.Notes).HasMaxLength(1000);
             builder.Property(x => x.RiskLimit).HasPrecision(18, 2);
             builder.Property(x => x.CurrentBalance).HasPrecision(18, 2);
             builder.HasMany(x => x.DebtItems)
