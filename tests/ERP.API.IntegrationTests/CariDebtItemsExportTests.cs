@@ -10,6 +10,35 @@ namespace ERP.API.IntegrationTests;
 public sealed class CariDebtItemsExportTests
 {
     [Fact]
+    public async Task BuyerRiskTotalsIncludeAccountsOutsideDisplayedLimit()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var baseline = await client.GetFromJsonAsync<ERP.API.Contracts.CariAccounts.BuyerRiskSummaryResponse>("/api/cari-accounts/buyers/risk-summary");
+        Assert.NotNull(baseline);
+        foreach (var (code, amount) in new[] { ("RISK-A", 1000m), ("RISK-B", 2000m) })
+        {
+            using var create = await client.PostAsJsonAsync("/api/cari-accounts", new { code, name = code, type = 1, riskLimit = 100m, maturityDays = 10 });
+            create.EnsureSuccessStatusCode();
+            var id = await create.Content.ReadFromJsonAsync<Guid>();
+            using var debt = await client.PostAsJsonAsync($"/api/cari-accounts/{id}/debt-items", new
+            {
+                transactionDate = DateTime.UtcNow.Date.AddDays(-40), materialDescription = "Test", quantity = 1,
+                listPrice = amount, salePrice = amount, totalAmount = amount, payment = 0m, remainingBalance = amount
+            });
+            debt.EnsureSuccessStatusCode();
+        }
+        var result = await client.GetFromJsonAsync<ERP.API.Contracts.CariAccounts.BuyerRiskSummaryResponse>("/api/cari-accounts/buyers/risk-summary?limit=1");
+        Assert.NotNull(result);
+        Assert.Single(result.Items);
+        Assert.Equal(baseline.TotalBuyerCount + 2, result.TotalBuyerCount);
+        Assert.Equal(baseline.RiskyBuyerCount + 2, result.RiskyBuyerCount);
+        Assert.Equal(baseline.CriticalBuyerCount + 2, result.CriticalBuyerCount);
+        Assert.Equal(baseline.TotalOverdueAmount + 3000m, result.TotalOverdueAmount);
+    }
+
+    [Fact]
     public async Task Export_Debt_Items_As_Excel_Should_Return_Xlsx_File()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

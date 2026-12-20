@@ -81,48 +81,43 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         CancellationToken cancellationToken = default)
     {
         var today = DateTime.UtcNow.Date;
-        var buyerAccounts = await dbContext.CariAccounts
-            .AsNoTracking()
-            .Where(x => x.Type == CariType.BuyerBch || x.Type == CariType.Both)
-            .Select(x => new
+        var buyers = dbContext.CariAccounts.AsNoTracking()
+            .Where(account => account.Type == CariType.BuyerBch || account.Type == CariType.Both);
+        var overdueByAccount =
+            from item in dbContext.CariDebtItems.AsNoTracking()
+            join account in buyers on new { item.TenantAccountId, Id = item.CariAccountId }
+                equals new { account.TenantAccountId, account.Id }
+            where item.RemainingBalance > 0 && EF.Functions.DateDiffDay(item.TransactionDate, today) >=
+                (account.MaturityDays > 0 ? account.MaturityDays : 0)
+            group item by item.CariAccountId into overdue
+            select new
             {
-                x.Id,
-                x.Code,
-                x.Name,
-                x.CurrentBalance,
-                x.RiskLimit,
-                x.MaturityDays
-            })
-            .ToListAsync(cancellationToken);
-
-        var buyerIds = buyerAccounts.Select(x => x.Id).ToList();
-        var debtItems = buyerIds.Count == 0
-            ? []
-            : await dbContext.CariDebtItems
-                .AsNoTracking()
-                .Where(x => buyerIds.Contains(x.CariAccountId) && x.RemainingBalance > 0)
-                .Select(x => new
-                {
-                    x.CariAccountId,
-                    x.TransactionDate,
-                    x.RemainingBalance
-                })
-                .ToListAsync(cancellationToken);
+                Id = overdue.Key,
+                Amount = (decimal?)overdue.Sum(item => item.RemainingBalance),
+                OldestDate = overdue.Min(item => (DateTime?)item.TransactionDate)
+            };
+        var buyerAccounts = await (
+            from account in buyers
+            join overdue in overdueByAccount on account.Id equals overdue.Id into matches
+            from overdue in matches.DefaultIfEmpty()
+            select new
+            {
+                account.Id,
+                account.Code,
+                account.Name,
+                account.CurrentBalance,
+                account.RiskLimit,
+                account.MaturityDays,
+                OverdueAmount = overdue.Amount ?? 0m,
+                overdue.OldestDate
+            }).ToListAsync(cancellationToken);
 
         var items = buyerAccounts
             .Select(account =>
             {
-                var thresholdDate = today.AddDays(-(account.MaturityDays > 0 ? account.MaturityDays : 0));
-                var overdueItems = debtItems
-                    .Where(x => x.CariAccountId == account.Id && x.TransactionDate.Date <= thresholdDate)
-                    .ToList();
-
-                var overdueAmount = overdueItems.Sum(x => x.RemainingBalance);
-                var oldestDate = overdueItems.Count > 0
-                    ? overdueItems.Min(x => x.TransactionDate).Date
-                    : (DateTime?)null;
-                var maxOverdueDays = oldestDate.HasValue
-                    ? Math.Max(0, (today - oldestDate.Value).Days)
+                var overdueAmount = account.OverdueAmount;
+                var maxOverdueDays = account.OldestDate.HasValue
+                    ? Math.Max(0, (today - account.OldestDate.Value.Date).Days)
                     : 0;
                 var riskUsageRate = account.RiskLimit > 0
                     ? decimal.Round(account.CurrentBalance / account.RiskLimit, 2, MidpointRounding.AwayFromZero)
@@ -149,7 +144,7 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             .OrderByDescending(x => x.Severity == "critical")
             .ThenByDescending(x => x.OverdueAmount)
             .ThenByDescending(x => x.RiskUsageRate)
-            .Take(Math.Clamp(limit, 1, 100))
+            .ThenBy(x => x.CariAccountId)
             .ToList();
 
         var response = new BuyerRiskSummaryResponse(
@@ -158,7 +153,7 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             items.Count(x => x.Severity == "critical"),
             buyerAccounts.Sum(x => x.CurrentBalance),
             items.Sum(x => x.OverdueAmount),
-            items);
+            items.Take(Math.Clamp(limit, 1, 100)).ToList());
 
         return Ok(response);
     }
