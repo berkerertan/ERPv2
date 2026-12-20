@@ -24,6 +24,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
 
     public DbSet<ChartOfAccount> ChartOfAccounts => Set<ChartOfAccount>();
     public DbSet<JournalEntry> JournalEntries => Set<JournalEntry>();
+    public DbSet<AccountingMonthLock> AccountingMonthLocks => Set<AccountingMonthLock>();
     public DbSet<JournalEntryLine> JournalEntryLines => Set<JournalEntryLine>();
     public DbSet<CashAccount> CashAccounts => Set<CashAccount>();
     public DbSet<CashTransaction> CashTransactions => Set<CashTransaction>();
@@ -294,6 +295,15 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
                 .HasForeignKey(x => x.JournalEntryId)
                 .OnDelete(DeleteBehavior.Cascade);
 
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<AccountingMonthLock>(builder =>
+        {
+            builder.ToTable("AccountingMonthLocks");
+            builder.HasIndex(x => new { x.TenantAccountId, x.Year, x.Month }).IsUnique();
+            builder.Property(x => x.ChangedByUserName).HasMaxLength(100);
+            builder.Property(x => x.Reason).HasMaxLength(350).IsRequired();
             ConfigureTenantEntity(builder);
         });
 

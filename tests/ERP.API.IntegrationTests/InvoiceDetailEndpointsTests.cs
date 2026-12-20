@@ -226,6 +226,57 @@ public sealed class InvoiceDetailEndpointsTests
     }
 
     [Fact]
+    public async Task ClosedAccountingMonthBlocksPostingAndReversalUntilReopened()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        using var other = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        async Task<Guid> Account(string code, int type)
+        {
+            using var response = await client.PostAsJsonAsync("/api/accounting/chart-of-accounts", new { code, name = code, type });
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var asset = await Account("100.771", 1);
+        var liability = await Account("320.771", 2);
+        var date = DateTime.UtcNow;
+        var request = new
+        {
+            voucherNo = "LOCK-1", entryDateUtc = date, postOnCreate = true,
+            lines = new[]
+            {
+                new { chartOfAccountId = asset, debit = 50m, credit = 0m },
+                new { chartOfAccountId = liability, debit = 0m, credit = 50m }
+            }
+        };
+        const string journals = "/api/accounting/journal-entries";
+        using var posted = await client.PostAsJsonAsync(journals, request);
+        posted.EnsureSuccessStatusCode();
+        var postedId = await DeserializeGuidAsync(posted);
+
+        var periodPath = $"/api/accounting/periods/{date.Year}/{date.Month}";
+        var close = new { isClosed = true, reason = "Dönem kontrolü tamamlandı" };
+        (await client.PutAsJsonAsync(periodPath, close)).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync(periodPath, close)).EnsureSuccessStatusCode();
+        using var isolated = JsonDocument.Parse(await other.GetStringAsync("/api/accounting/periods"));
+        Assert.Empty(isolated.RootElement.EnumerateArray());
+
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(journals, request with { voucherNo = "LOCK-2" })).StatusCode);
+        using var draft = await client.PostAsJsonAsync(journals, request with { voucherNo = "LOCK-3", postOnCreate = false });
+        draft.EnsureSuccessStatusCode();
+        var draftId = await DeserializeGuidAsync(draft);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync($"{journals}/{draftId}/post", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"{journals}/{postedId}/reverse", new { })).StatusCode);
+        (await client.PutAsJsonAsync(periodPath, new { isClosed = false, reason = "Düzeltme" })).EnsureSuccessStatusCode();
+        (await client.PostAsync($"{journals}/{draftId}/post", null)).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync($"{journals}/{postedId}/reverse", new { })).EnsureSuccessStatusCode();
+        using var periods = JsonDocument.Parse(await client.GetStringAsync("/api/accounting/periods"));
+        Assert.False(Assert.Single(periods.RootElement.EnumerateArray()).GetProperty("isClosed").GetBoolean());
+    }
+
+    [Fact]
     public async Task Invoice_Preview_Html_Should_Return_Html_Document()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

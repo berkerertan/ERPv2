@@ -508,6 +508,16 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     CREATE UNIQUE INDEX IX_Invoices_PurchaseJournalEntryId ON Invoices(PurchaseJournalEntryId) WHERE PurchaseJournalEntryId IS NOT NULL;
                     """);
             }
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS AccountingMonthLocks (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    Year INTEGER NOT NULL, Month INTEGER NOT NULL, IsClosed INTEGER NOT NULL,
+                    ChangedAtUtc TEXT NOT NULL, ChangedByUserName TEXT, Reason TEXT NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_AccountingMonthLocks_TenantAccountId_Year_Month
+                    ON AccountingMonthLocks(TenantAccountId, Year, Month);
+                """);
             await transaction.CommitAsync();
             return;
         }

@@ -1,4 +1,5 @@
 using ERP.API.Common;
+using ERP.Application.Abstractions.Security;
 using ERP.API.Contracts.Accounting;
 using ERP.Domain.Entities;
 using ERP.Domain.Enums;
@@ -14,7 +15,7 @@ namespace ERP.API.Controllers;
 [ApiController]
 [Route("api/accounting")]
 [RequirePolicy("TierUserOrAdmin")]
-public sealed class AccountingController(ErpDbContext dbContext) : ControllerBase
+public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantService currentTenant) : ControllerBase
 {
     private const decimal Tolerance = 0.01m;
 
@@ -435,6 +436,14 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
     [ProducesResponseType(typeof(Guid), StatusCodes.Status201Created)]
     public async Task<ActionResult<Guid>> CreateJournalEntry([FromBody] UpsertJournalEntryRequest request, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var entryDate = request.EntryDateUtc == default ? DateTime.UtcNow : request.EntryDateUtc;
+        if (request.PostOnCreate)
+        {
+            if (currentTenant.TenantId is not Guid tenantId) return Forbid();
+            if (await IsClosedPeriod(tenantId, entryDate, cancellationToken))
+                return Conflict("Muhasebe dönemi kapalı. Bu tarihe fiş işlenemez.");
+        }
         var validate = await ValidateJournalLinesAsync(request.Lines, cancellationToken);
         if (!validate.IsValid)
         {
@@ -459,7 +468,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         var entry = new JournalEntry
         {
             VoucherNo = voucherNo,
-            EntryDateUtc = request.EntryDateUtc == default ? DateTime.UtcNow : request.EntryDateUtc,
+            EntryDateUtc = entryDate,
             Status = status,
             Description = request.Description,
             Lines = request.Lines.Select(x => new JournalEntryLine
@@ -472,15 +481,15 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         };
 
         dbContext.JournalEntries.Add(entry);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return Created($"/api/accounting/journal-entries/{entry.Id}", entry.Id);
+        return await CommitJournalChange(transaction, cancellationToken,
+            Created($"/api/accounting/journal-entries/{entry.Id}", entry.Id));
     }
 
     [HttpPut("journal-entries/{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> UpdateJournalEntry(Guid id, [FromBody] UpsertJournalEntryRequest request, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var entry = await dbContext.JournalEntries
             .Include(x => x.Lines)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
@@ -535,8 +544,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 
         dbContext.JournalEntryLines.AddRange(newLines);
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return NoContent();
+        return await CommitJournalChange(transaction, cancellationToken);
     }
 
     [HttpPost("journal-entries/{id:guid}/post")]
@@ -557,6 +565,8 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         {
             return BadRequest("Only draft journal entries can be posted.");
         }
+        if (await IsClosedPeriod(entry.TenantAccountId, entry.EntryDateUtc, cancellationToken))
+            return Conflict("Muhasebe dönemi kapalı. Bu tarihe fiş işlenemez.");
 
         if (entry.Lines.Count == 0)
         {
@@ -595,6 +605,9 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         {
             return BadRequest("Only posted journal entries can be reversed.");
         }
+        var reversalDate = DateTime.UtcNow;
+        if (await IsClosedPeriod(entry.TenantAccountId, reversalDate, cancellationToken))
+            return Conflict("Muhasebe dönemi kapalı. Ters fiş işlenemez.");
 
         var voucherNo = string.IsNullOrWhiteSpace(request?.VoucherNo)
             ? await GenerateReverseVoucherNoAsync(entry.VoucherNo, cancellationToken)
@@ -610,7 +623,7 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
         {
             TenantAccountId = entry.TenantAccountId,
             VoucherNo = voucherNo,
-            EntryDateUtc = DateTime.UtcNow,
+            EntryDateUtc = reversalDate,
             Status = JournalEntryStatus.Posted,
             Description = string.IsNullOrWhiteSpace(request?.Description)
                 ? $"Reversal of {entry.VoucherNo}"
@@ -664,6 +677,10 @@ public sealed class AccountingController(ErpDbContext dbContext) : ControllerBas
 
         return await CommitJournalChange(transaction, cancellationToken);
     }
+
+    private Task<bool> IsClosedPeriod(Guid tenantId, DateTime date, CancellationToken token) =>
+        dbContext.AccountingMonthLocks.AnyAsync(period => period.TenantAccountId == tenantId &&
+            period.Year == date.Year && period.Month == date.Month && period.IsClosed, token);
 
     private async Task<ActionResult> CommitJournalChange(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
         CancellationToken token, ActionResult? result = null)
