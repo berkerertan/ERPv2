@@ -4,6 +4,7 @@ using ERP.API.Common;
 using ERP.Application.Abstractions.Auditing;
 using ERP.Application.Abstractions.Security;
 using ERP.Domain.Entities;
+using ERP.Domain.Enums;
 using ERP.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
@@ -18,6 +19,11 @@ public sealed class AccountingPeriodsController(ErpDbContext db, ICurrentTenantS
 {
     public sealed record PeriodDto(int Year, int Month, bool IsClosed, DateTime ChangedAtUtc, string? ChangedByUserName, string Reason);
     public sealed record ChangePeriodRequest(bool IsClosed, string Reason);
+    public sealed record PendingJournal(Guid Id, string VoucherNo, DateTime EntryDateUtc, string? Description);
+    public sealed record PendingInvoice(Guid Id, string InvoiceNumber, string SupplierName, InvoiceType InvoiceType,
+        DateTime IssueDateUtc, decimal GrandTotal, string Currency, JournalEntryStatus? JournalStatus);
+    public sealed record PeriodChecklist(int DraftJournalCount, int PendingInvoiceCount,
+        IReadOnlyList<PendingJournal> DraftJournals, IReadOnlyList<PendingInvoice> PendingInvoices);
 
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<PeriodDto>>> Get(CancellationToken token)
@@ -27,6 +33,44 @@ public sealed class AccountingPeriodsController(ErpDbContext db, ICurrentTenantS
             .OrderByDescending(period => period.Year).ThenByDescending(period => period.Month)
             .Select(period => new PeriodDto(period.Year, period.Month, period.IsClosed, period.ChangedAtUtc, period.ChangedByUserName, period.Reason))
             .ToListAsync(token));
+    }
+
+    [HttpGet("{year:int}/{month:int}/checklist")]
+    public async Task<ActionResult<PeriodChecklist>> GetChecklist(int year, int month, CancellationToken token)
+    {
+        if (currentTenant.TenantId is not Guid tenantId) return Forbid();
+        if (year is < 1 or > 9999 || month is < 1 or > 12) return BadRequest("Geçerli bir ay seçin.");
+
+        var start = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
+        DateTime? end = year == 9999 && month == 12 ? null : start.AddMonths(1);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        var drafts = db.JournalEntries.AsNoTracking().Where(entry => entry.TenantAccountId == tenantId &&
+            entry.Status == JournalEntryStatus.Draft && entry.EntryDateUtc >= start &&
+            (!end.HasValue || entry.EntryDateUtc < end.Value));
+        var pendingInvoices = from invoice in db.Invoices.AsNoTracking()
+                              join journal in db.JournalEntries.AsNoTracking() on invoice.PurchaseJournalEntryId equals (Guid?)journal.Id into journals
+                              from journal in journals.DefaultIfEmpty()
+                              where invoice.TenantAccountId == tenantId &&
+                                  invoice.InvoiceCategory == InvoiceCategory.Alis && invoice.Status == InvoiceStatus.Approved &&
+                                  invoice.IssueDateUtc >= start && (!end.HasValue || invoice.IssueDateUtc < end.Value) &&
+                                  (journal == null || journal.Status != JournalEntryStatus.Posted || journal.TenantAccountId != tenantId)
+                              select new
+                              {
+                                  invoice.Id, invoice.InvoiceNumber, invoice.CariAccountName, invoice.InvoiceType,
+                                  invoice.IssueDateUtc, invoice.GrandTotal, invoice.Currency,
+                                  JournalStatus = journal != null && journal.TenantAccountId == tenantId
+                                      ? (JournalEntryStatus?)journal.Status : null
+                              };
+
+        var draftCount = await drafts.CountAsync(token);
+        var invoiceCount = await pendingInvoices.CountAsync(token);
+        var draftRows = await drafts.OrderBy(entry => entry.EntryDateUtc).ThenBy(entry => entry.Id).Take(50)
+            .Select(entry => new PendingJournal(entry.Id, entry.VoucherNo, entry.EntryDateUtc, entry.Description)).ToListAsync(token);
+        var invoiceRows = await pendingInvoices.OrderBy(invoice => invoice.IssueDateUtc).ThenBy(invoice => invoice.Id).Take(50)
+            .Select(invoice => new PendingInvoice(invoice.Id, invoice.InvoiceNumber, invoice.CariAccountName, invoice.InvoiceType,
+                invoice.IssueDateUtc, invoice.GrandTotal, invoice.Currency, invoice.JournalStatus)).ToListAsync(token);
+        await transaction.CommitAsync(token);
+        return Ok(new PeriodChecklist(draftCount, invoiceCount, draftRows, invoiceRows));
     }
 
     [HttpPut("{year:int}/{month:int}")]

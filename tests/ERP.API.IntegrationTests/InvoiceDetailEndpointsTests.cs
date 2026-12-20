@@ -114,6 +114,9 @@ public sealed class InvoiceDetailEndpointsTests
         var request = new { purchaseAccountId, payableAccountId, vatAccountId };
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(journalPath, request)).StatusCode);
         (await client.PostAsync(path + "/record-purchase", null)).EnsureSuccessStatusCode();
+        var checklistPath = $"/api/accounting/periods/{previousDay.Year}/{previousDay.Month}/checklist";
+        using var beforeJournal = JsonDocument.Parse(await client.GetStringAsync(checklistPath));
+        Assert.Equal(1, beforeJournal.RootElement.GetProperty("pendingInvoiceCount").GetInt32());
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(journalPath, request with { payableAccountId = purchaseAccountId })).StatusCode);
 
         async Task<Guid> CreateJournal()
@@ -136,10 +139,17 @@ public sealed class InvoiceDetailEndpointsTests
         (await client.DeleteAsync(entryPath)).EnsureSuccessStatusCode();
         var newId = await CreateJournal();
         Assert.NotEqual(id, newId);
+        using var beforeChecklist = JsonDocument.Parse(await client.GetStringAsync(checklistPath));
+        Assert.Equal(1, beforeChecklist.RootElement.GetProperty("draftJournalCount").GetInt32());
+        Assert.Equal(1, beforeChecklist.RootElement.GetProperty("pendingInvoiceCount").GetInt32());
+        Assert.Equal(newId, Assert.Single(beforeChecklist.RootElement.GetProperty("draftJournals").EnumerateArray()).GetProperty("id").GetGuid());
         const string trialBalance = "/api/accounting/trial-balance";
         using var beforePosting = JsonDocument.Parse(await client.GetStringAsync(trialBalance));
         Assert.DoesNotContain(beforePosting.RootElement.EnumerateArray(), row => row.GetProperty("accountId").GetGuid() == purchaseAccountId);
         (await client.PostAsync($"/api/accounting/journal-entries/{newId}/post", null)).EnsureSuccessStatusCode();
+        using var afterChecklist = JsonDocument.Parse(await client.GetStringAsync(checklistPath));
+        Assert.Equal(0, afterChecklist.RootElement.GetProperty("draftJournalCount").GetInt32());
+        Assert.Equal(0, afterChecklist.RootElement.GetProperty("pendingInvoiceCount").GetInt32());
         Assert.Equal(HttpStatusCode.BadRequest, (await client.DeleteAsync($"/api/accounting/journal-entries/{newId}")).StatusCode);
         using var reversal = await client.PostAsJsonAsync($"/api/accounting/journal-entries/{newId}/reverse", new { });
         Assert.Equal(HttpStatusCode.Created, reversal.StatusCode);
