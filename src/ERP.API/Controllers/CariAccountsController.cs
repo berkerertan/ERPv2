@@ -78,8 +78,15 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
     [ProducesResponseType(typeof(BuyerRiskSummaryResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<BuyerRiskSummaryResponse>> GetBuyerRiskSummary(
         [FromQuery] int limit = 20,
+        [FromQuery] int page = 1,
+        [FromQuery] string? q = null,
+        [FromQuery] string? severity = null,
         CancellationToken cancellationToken = default)
     {
+        var pageSize = Math.Clamp(limit, 1, 100);
+        if (page < 1 || (long)(page - 1) * pageSize > int.MaxValue ||
+            (severity != null && severity is not ("stable" or "warning" or "critical")))
+            return BadRequest("Geçersiz sayfa veya risk filtresi.");
         var today = DateTime.UtcNow.Date;
         var buyers = dbContext.CariAccounts.AsNoTracking()
             .Where(account => account.Type == CariType.BuyerBch || account.Type == CariType.Both);
@@ -105,6 +112,8 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
                 account.Id,
                 account.Code,
                 account.Name,
+                account.Phone,
+                account.Type,
                 account.CurrentBalance,
                 account.RiskLimit,
                 account.MaturityDays,
@@ -123,7 +132,7 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
                     ? decimal.Round(account.CurrentBalance / account.RiskLimit, 2, MidpointRounding.AwayFromZero)
                     : account.CurrentBalance > 0 ? 1m : 0m;
 
-                var severity = overdueAmount > 0 && (riskUsageRate >= 1m || maxOverdueDays >= 30)
+                var classification = overdueAmount > 0 && (riskUsageRate >= 1m || maxOverdueDays >= 30)
                     ? "critical"
                     : overdueAmount > 0 || riskUsageRate >= 0.8m
                         ? "warning"
@@ -139,7 +148,9 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
                     decimal.Round(overdueAmount, 2, MidpointRounding.AwayFromZero),
                     maxOverdueDays,
                     riskUsageRate,
-                    severity);
+                    classification,
+                    account.Phone,
+                    (int)account.Type);
             })
             .OrderByDescending(x => x.Severity == "critical")
             .ThenByDescending(x => x.OverdueAmount)
@@ -147,13 +158,21 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             .ThenBy(x => x.CariAccountId)
             .ToList();
 
+        var term = q?.Trim();
+        var filtered = items.Where(item => (severity == null || item.Severity == severity) &&
+            (string.IsNullOrEmpty(term) || item.CariAccountCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+             item.CariAccountName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+             (item.Phone?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false))).ToList();
+        var offset = (page - 1) * pageSize;
+
         var response = new BuyerRiskSummaryResponse(
             buyerAccounts.Count,
             items.Count(x => x.Severity != "stable"),
             items.Count(x => x.Severity == "critical"),
             buyerAccounts.Sum(x => x.CurrentBalance),
             items.Sum(x => x.OverdueAmount),
-            items.Take(Math.Clamp(limit, 1, 100)).ToList());
+            filtered.Skip(offset).Take(pageSize).ToList(),
+            filtered.Count, page, (long)offset + pageSize < filtered.Count);
 
         return Ok(response);
     }

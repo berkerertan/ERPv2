@@ -10,7 +10,9 @@ public sealed record BuyerRiskSummaryItemDto(
     decimal OverdueAmount,
     int MaxOverdueDays,
     decimal RiskUsageRate,
-    string Severity);
+    string Severity,
+    string? Phone,
+    int Type);
 
 public sealed record BuyerRiskSummaryResponse(
     int TotalBuyerCount,
@@ -18,4 +20,7 @@ public sealed record BuyerRiskSummaryResponse(
     int CriticalBuyerCount,
     decimal TotalCurrentBalance,
     decimal TotalOverdueAmount,
-    IReadOnlyList<BuyerRiskSummaryItemDto> Items);
+    IReadOnlyList<BuyerRiskSummaryItemDto> Items,
+    int FilteredBuyerCount,
+    int Page,
+    bool HasMore);

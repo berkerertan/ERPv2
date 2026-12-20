@@ -36,6 +36,13 @@ public sealed class CariDebtItemsExportTests
         Assert.Equal(baseline.RiskyBuyerCount + 2, result.RiskyBuyerCount);
         Assert.Equal(baseline.CriticalBuyerCount + 2, result.CriticalBuyerCount);
         Assert.Equal(baseline.TotalOverdueAmount + 3000m, result.TotalOverdueAmount);
+        var filtered = await client.GetFromJsonAsync<ERP.API.Contracts.CariAccounts.BuyerRiskSummaryResponse>("/api/cari-accounts/buyers/risk-summary?limit=1&page=2&q=RISK-&severity=critical");
+        Assert.NotNull(filtered);
+        Assert.Equal(2, filtered.FilteredBuyerCount);
+        Assert.Equal(2, filtered.Page);
+        Assert.False(filtered.HasMore);
+        Assert.Equal("RISK-A", Assert.Single(filtered.Items).CariAccountCode);
+        Assert.Equal(result.TotalOverdueAmount, filtered.TotalOverdueAmount);
     }
 
     [Fact]
