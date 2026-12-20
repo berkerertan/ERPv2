@@ -1555,6 +1555,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("PurchaseOrderId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<bool>("PurchasePayableReconciled")
+                        .HasColumnType("bit");
+
                     b.Property<Guid?>("PurchaseReceiptId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2803,6 +2806,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("DeletedAtUtc")
                         .HasColumnType("datetime2");
+
+                    b.Property<decimal>("InvoiceBalanceAdjustment")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
 
                     b.Property<bool>("IsDeleted")
                         .ValueGeneratedOnAdd()

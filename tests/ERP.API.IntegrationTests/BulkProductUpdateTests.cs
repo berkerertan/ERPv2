@@ -743,6 +743,17 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(3.60m, invoice.RootElement.GetProperty("taxTotal").GetDecimal());
         Assert.Equal(21.60m, invoice.RootElement.GetProperty("grandTotal").GetDecimal());
         var partialInvoiceId = invoice.RootElement.GetProperty("id").GetGuid();
+        var partialInvoicePath = $"/api/invoices/{partialInvoiceId}";
+        using var reconciled = await client.PostAsync(partialInvoicePath + "/record-purchase", null);
+        reconciled.EnsureSuccessStatusCode();
+        using var reconciliationBody = JsonDocument.Parse(await reconciled.Content.ReadAsStringAsync());
+        Assert.True(reconciliationBody.RootElement.GetProperty("purchasePayableReconciled").GetBoolean());
+        (await client.PostAsync(partialInvoicePath + "/record-purchase", null)).EnsureSuccessStatusCode();
+        using var reconciledSupplier = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(-21.60m, reconciledSupplier.RootElement.GetProperty("currentBalance").GetDecimal());
+        (await client.PostAsJsonAsync(partialInvoicePath + "/reopen-purchase", new { reason = "Taslak düzeltme" })).EnsureSuccessStatusCode();
+        using var reopenedSupplier = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(-20m, reopenedSupplier.RootElement.GetProperty("currentBalance").GetDecimal());
         Assert.Equal(System.Net.HttpStatusCode.Conflict,
             (await client.PostAsJsonAsync($"{invoicePath}?receiptId={key}", new { invoiceNumber = "RCV-INV-DUP" })).StatusCode);
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync($"{receipts}/{key}/reverse", null)).StatusCode);
@@ -831,6 +842,37 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         }
         Assert.Equal(0, await UninvoicedReceiptCount());
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync($"{receipts}/{finalKey}/reverse", null)).StatusCode);
+
+        using var fractionalOrder = await client.PostAsJsonAsync("/api/purchase-orders", new
+        {
+            orderNo = "RCV-FRAC", warehouseId, supplierCariAccountId,
+            items = new[] { new { productId, quantity = 0.006m, unitPrice = 5 } }
+        });
+        fractionalOrder.EnsureSuccessStatusCode();
+        var fractionalOrderId = await DeserializeGuidAsync(fractionalOrder);
+        var fractionalPath = $"/api/purchase-orders/{fractionalOrderId}";
+        (await client.PostAsync(fractionalPath + "/approve?receiveSeparately=true", null)).EnsureSuccessStatusCode();
+        using var fractionalProgress = JsonDocument.Parse(await client.GetStringAsync(fractionalPath + "/receipts"));
+        var fractionalLineId = Assert.Single(fractionalProgress.RootElement.GetProperty("lines").EnumerateArray()).GetProperty("orderLineId").GetGuid();
+        async Task<Guid> ReceiveFraction()
+        {
+            var receiptId = Guid.NewGuid();
+            (await client.PostAsJsonAsync(fractionalPath + "/receipts", new
+            {
+                requestId = receiptId, lines = new[] { new { orderLineId = fractionalLineId, quantity = 0.003m } }
+            })).EnsureSuccessStatusCode();
+            return receiptId;
+        }
+        var fractionalReceipt = await ReceiveFraction();
+        using var fractionInvoice = await client.PostAsJsonAsync(
+            $"/api/invoices/from-purchase-order/{fractionalOrderId}?receiptId={fractionalReceipt}", new { invoiceNumber = "FRAC-INV" });
+        fractionInvoice.EnsureSuccessStatusCode();
+        using var fractionBody = JsonDocument.Parse(await fractionInvoice.Content.ReadAsStringAsync());
+        var fractionInvoiceId = fractionBody.RootElement.GetProperty("id").GetGuid();
+        (await client.PostAsync($"/api/invoices/{fractionInvoiceId}/record-purchase", null)).EnsureSuccessStatusCode();
+        await ReceiveFraction();
+        using var fractionalBalance = JsonDocument.Parse(await client.GetStringAsync(supplierPath));
+        Assert.Equal(-50.04m, fractionalBalance.RootElement.GetProperty("currentBalance").GetDecimal());
     }
 
     [Fact]

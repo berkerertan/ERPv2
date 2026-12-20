@@ -697,6 +697,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<PurchaseOrder>(builder =>
         {
             builder.ToTable("PurchaseOrders");
+            builder.Property(x => x.InvoiceBalanceAdjustment).HasPrecision(18, 2);
             builder.HasIndex(x => new { x.TenantAccountId, x.OrderNo }).IsUnique().HasFilter("[IsDeleted] = 0");
             builder.Property(x => x.OrderNo).HasMaxLength(30).IsRequired();
             builder.Property(x => x.ApprovedByUserName).HasMaxLength(100);

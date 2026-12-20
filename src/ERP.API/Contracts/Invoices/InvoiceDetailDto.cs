@@ -8,4 +8,5 @@ public sealed record InvoiceDetailDto(
     Guid? SupplierCariAccountId,
     string? SupplierName,
     bool CanReopenPurchase = false,
-    Guid? PurchaseJournalEntryId = null);
+    Guid? PurchaseJournalEntryId = null,
+    bool CanReconcilePurchasePayable = false);

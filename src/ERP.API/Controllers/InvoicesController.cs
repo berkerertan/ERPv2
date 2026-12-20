@@ -109,8 +109,9 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             .ToListAsync(cancellationToken);
 
         var isSupplierInvoice = invoice.InvoiceCategory == InvoiceCategory.Alis;
-        var canReopenPurchase = invoice.Status == InvoiceStatus.Approved && !invoice.PurchaseJournalEntryId.HasValue && IsLocalPurchase(invoice) &&
+        var locallyRecorded = invoice.Status == InvoiceStatus.Approved && IsLocalPurchase(invoice) &&
             await GetLastPurchaseAction(invoice, cancellationToken) == "REGISTER";
+        var canReopenPurchase = locallyRecorded && !invoice.PurchaseJournalEntryId.HasValue;
         var response = new InvoiceDetailDto(
             MapInvoice(invoice),
             items,
@@ -119,7 +120,8 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             isSupplierInvoice ? invoice.CariAccountId : null,
             isSupplierInvoice ? invoice.CariAccountName : null,
             canReopenPurchase,
-            invoice.PurchaseJournalEntryId);
+            invoice.PurchaseJournalEntryId,
+            locallyRecorded && IsLinkedTryPurchase(invoice) && !invoice.PurchasePayableReconciled);
 
         return Ok(response);
     }
@@ -627,7 +629,15 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
 
             invoice.Status = InvoiceStatus.Approved;
             invoice.UpdatedAtUtc = DateTime.UtcNow;
-            await LogPurchaseAction(invoice, "REGISTER", $"{invoice.InvoiceNumber} numaralı alış faturası kesinleştirildi.", token);
+            var balanceDelta = 0m;
+            if (IsLinkedTryPurchase(invoice))
+            {
+                invoice.PurchasePayableReconciled = true;
+                await dbContext.SaveChangesAsync(token);
+                balanceDelta = await PurchasePayableReconciliation.ApplyInvoiceAsync(dbContext, invoice, token);
+            }
+            await LogPurchaseAction(invoice, "REGISTER",
+                $"{invoice.InvoiceNumber} numaralı alış faturası kesinleştirildi. Cari borç farkı: {balanceDelta:N2} TL.", token);
             await transaction.CommitAsync(token);
             return Ok(MapInvoice(invoice));
         }
@@ -666,7 +676,15 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
 
             invoice.Status = InvoiceStatus.Draft;
             invoice.UpdatedAtUtc = DateTime.UtcNow;
-            await LogPurchaseAction(invoice, "REOPEN", $"{invoice.InvoiceNumber} numaralı alış faturası taslağa alındı. Gerekçe: {reason}", token);
+            var balanceDelta = 0m;
+            if (invoice.PurchasePayableReconciled)
+            {
+                invoice.PurchasePayableReconciled = false;
+                await dbContext.SaveChangesAsync(token);
+                balanceDelta = await PurchasePayableReconciliation.ApplyInvoiceAsync(dbContext, invoice, token);
+            }
+            await LogPurchaseAction(invoice, "REOPEN",
+                $"{invoice.InvoiceNumber} numaralı alış faturası taslağa alındı. Cari borç farkı: {balanceDelta:N2} TL. Gerekçe: {reason}", token);
             await transaction.CommitAsync(token);
             return Ok(MapInvoice(invoice));
         }
@@ -679,6 +697,41 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             dbContext.ChangeTracker.Clear();
         }
     }
+
+    [HttpPost("{id:guid}/reconcile-purchase-payable")]
+    public async Task<ActionResult<InvoiceDto>> ReconcilePurchasePayable(Guid id, CancellationToken token)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        try
+        {
+            var invoice = await dbContext.Invoices.SingleOrDefaultAsync(x => x.Id == id, token);
+            if (invoice is null) return NotFound();
+            if (!IsLocalPurchase(invoice) || !IsLinkedTryPurchase(invoice) || invoice.Status != InvoiceStatus.Approved ||
+                await GetLastPurchaseAction(invoice, token) != "REGISTER")
+                return Conflict("Kesinleşmiş ve siparişe bağlı TL alış faturası seçin.");
+            if (invoice.PurchasePayableReconciled) return Ok(MapInvoice(invoice));
+
+            invoice.PurchasePayableReconciled = true;
+            invoice.UpdatedAtUtc = DateTime.UtcNow;
+            await dbContext.SaveChangesAsync(token);
+            var delta = await PurchasePayableReconciliation.ApplyInvoiceAsync(dbContext, invoice, token);
+            await LogPurchaseAction(invoice, "PAYABLE",
+                $"{invoice.InvoiceNumber} numaralı alış faturası cari hesapla uzlaştırıldı. Cari borç farkı: {delta:N2} TL.", token);
+            await transaction.CommitAsync(token);
+            return Ok(MapInvoice(invoice));
+        }
+        catch (Exception exception) when (exception.GetBaseException() is SqlException { Number: 1205 })
+        {
+            return Conflict("Fatura aynı anda güncellendi. İşlemi yeniden deneyin.");
+        }
+        finally
+        {
+            dbContext.ChangeTracker.Clear();
+        }
+    }
+
+    private static bool IsLinkedTryPurchase(Invoice invoice) =>
+        invoice.PurchaseOrderId.HasValue && string.Equals(invoice.Currency, "TRY", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsLocalPurchase(Invoice invoice) =>
         invoice.InvoiceCategory == InvoiceCategory.Alis && string.IsNullOrWhiteSpace(invoice.Uuid) &&
@@ -1112,7 +1165,8 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             invoice.PurchaseOrderId,
             invoice.WaybillId,
             invoice.ReturnId,
-            invoice.PurchaseReceiptId);
+            invoice.PurchaseReceiptId,
+            invoice.PurchasePayableReconciled);
     private static InvoiceItemDto MapItem(InvoiceItem item)
         => new(
             item.Id,

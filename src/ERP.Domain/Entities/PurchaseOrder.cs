@@ -11,6 +11,7 @@ public sealed class PurchaseOrder : TenantOwnedEntity
     public DateTime OrderDateUtc { get; set; } = DateTime.UtcNow;
     public OrderStatus Status { get; set; } = OrderStatus.Draft;
     public bool ReceiveSeparately { get; set; }
+    public decimal InvoiceBalanceAdjustment { get; set; }
     public DateTime? ApprovedAtUtc { get; set; }
     public Guid? ApprovedByUserId { get; set; }
     public string? ApprovedByUserName { get; set; }

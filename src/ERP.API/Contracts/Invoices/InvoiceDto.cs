@@ -28,4 +28,5 @@ public sealed record InvoiceDto(
     Guid? PurchaseOrderId,
     Guid? WaybillId = null,
     Guid? ReturnId = null,
-    Guid? PurchaseReceiptId = null);
+    Guid? PurchaseReceiptId = null,
+    bool PurchasePayableReconciled = false);

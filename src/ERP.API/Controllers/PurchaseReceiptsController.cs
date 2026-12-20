@@ -171,6 +171,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
 
             supplier.CurrentBalance -= ReceivedValue(order) - previousValue;
             await db.SaveChangesAsync(token);
+            await PurchasePayableReconciliation.RecalculateAsync(db, order, supplier, token);
             await LogReceipt(order, request.RequestId, ReceiveAction, "Mal kabulü kaydedildi.", token);
             await transaction.CommitAsync(token);
             return Ok(request.RequestId);
@@ -246,6 +247,7 @@ public sealed class PurchaseReceiptsController(ErpDbContext db, IBusinessActivit
 
             supplier.CurrentBalance += previousValue - ReceivedValue(order);
             await db.SaveChangesAsync(token);
+            await PurchasePayableReconciliation.RecalculateAsync(db, order, supplier, token);
             await LogReceipt(order, receiptId, ReverseAction, "Mal kabulü geri alındı.", token);
             await transaction.CommitAsync(token);
             return NoContent();

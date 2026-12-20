@@ -518,6 +518,14 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_AccountingMonthLocks_TenantAccountId_Year_Month
                     ON AccountingMonthLocks(TenantAccountId, Year, Month);
                 """);
+            var payableColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('Invoices') WHERE name = 'PurchasePayableReconciled'").SingleAsync();
+            if (payableColumn == 0)
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE Invoices ADD COLUMN PurchasePayableReconciled INTEGER NOT NULL DEFAULT 0");
+            var adjustmentColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('PurchaseOrders') WHERE name = 'InvoiceBalanceAdjustment'").SingleAsync();
+            if (adjustmentColumn == 0)
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE PurchaseOrders ADD COLUMN InvoiceBalanceAdjustment TEXT NOT NULL DEFAULT '0.0'");
             await transaction.CommitAsync();
             return;
         }

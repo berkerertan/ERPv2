@@ -20,6 +20,7 @@ public sealed class Invoice : TenantOwnedEntity
     public Guid? PurchaseOrderId { get; set; }
     public Guid? PurchaseReceiptId { get; set; }
     public Guid? PurchaseJournalEntryId { get; set; }
+    public bool PurchasePayableReconciled { get; set; }
 
     public DateTime IssueDateUtc { get; set; }
     public DateTime? DueDateUtc { get; set; }
