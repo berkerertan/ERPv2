@@ -40,9 +40,10 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         [FromQuery] int pageSize = 50,
         [FromQuery] string? sortBy = null,
         [FromQuery] string sortDir = "asc",
+        [FromQuery] bool? isActive = null,
         CancellationToken cancellationToken = default)
     {
-        var response = await mediator.Send(new GetCariAccountsQuery(q, null, page, pageSize, sortBy, sortDir), cancellationToken);
+        var response = await mediator.Send(new GetCariAccountsQuery(q, null, page, pageSize, sortBy, sortDir, isActive), cancellationToken);
         return Ok(response);
     }
 
@@ -54,9 +55,10 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         [FromQuery] int pageSize = 50,
         [FromQuery] string? sortBy = null,
         [FromQuery] string sortDir = "asc",
+        [FromQuery] bool? isActive = null,
         CancellationToken cancellationToken = default)
     {
-        var suppliers = await mediator.Send(new GetCariAccountsQuery(q, CariType.Supplier, page, pageSize, sortBy, sortDir), cancellationToken);
+        var suppliers = await mediator.Send(new GetCariAccountsQuery(q, CariType.Supplier, page, pageSize, sortBy, sortDir, isActive), cancellationToken);
         return Ok(suppliers);
     }
 
@@ -68,9 +70,10 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         [FromQuery] int pageSize = 50,
         [FromQuery] string? sortBy = null,
         [FromQuery] string sortDir = "asc",
+        [FromQuery] bool? isActive = null,
         CancellationToken cancellationToken = default)
     {
-        var buyers = await mediator.Send(new GetCariAccountsQuery(q, CariType.BuyerBch, page, pageSize, sortBy, sortDir), cancellationToken);
+        var buyers = await mediator.Send(new GetCariAccountsQuery(q, CariType.BuyerBch, page, pageSize, sortBy, sortDir, isActive), cancellationToken);
         return Ok(buyers);
     }
 
@@ -81,6 +84,7 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         [FromQuery] int page = 1,
         [FromQuery] string? q = null,
         [FromQuery] string? severity = null,
+        [FromQuery] bool? isActive = null,
         CancellationToken cancellationToken = default)
     {
         var pageSize = Math.Clamp(limit, 1, 100);
@@ -122,6 +126,7 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
                 account.ContactPerson,
                 account.Notes,
                 account.Type,
+                account.IsActive,
                 account.CurrentBalance,
                 account.RiskLimit,
                 account.MaturityDays,
@@ -166,7 +171,8 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
                     account.TaxOffice,
                     account.City,
                     account.ContactPerson,
-                    account.Notes);
+                    account.Notes,
+                    account.IsActive);
             })
             .OrderByDescending(x => x.Severity == "critical")
             .ThenByDescending(x => x.OverdueAmount)
@@ -175,7 +181,8 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             .ToList();
 
         var term = q?.Trim();
-        var filtered = items.Where(item => (severity == null || item.Severity == severity) &&
+        var filtered = items.Where(item => (!isActive.HasValue || item.IsActive == isActive.Value) &&
+            (severity == null || item.Severity == severity) &&
             (string.IsNullOrEmpty(term) || item.CariAccountCode.Contains(term, StringComparison.OrdinalIgnoreCase) ||
              item.CariAccountName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
              (item.Phone?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
@@ -263,7 +270,7 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         if (supplier is null) return NotFound();
         var accountDto = new CariAccountDto(supplier.Id, supplier.Code, supplier.Name, supplier.Phone, supplier.Type,
             supplier.RiskLimit, supplier.MaturityDays, supplier.SupplierLeadTimeDays, supplier.CurrentBalance,
-            supplier.Email, supplier.Address, supplier.TaxNumber, supplier.TaxOffice, supplier.City, supplier.ContactPerson, supplier.Notes);
+            supplier.Email, supplier.Address, supplier.TaxNumber, supplier.TaxOffice, supplier.City, supplier.ContactPerson, supplier.Notes, supplier.IsActive);
 
         var results = await dbContext.PurchaseOrders.AsNoTracking()
             .Where(order => order.TenantAccountId == supplier.TenantAccountId && order.SupplierCariAccountId == id)
@@ -338,6 +345,20 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             request.Notes);
 
         await mediator.Send(command, cancellationToken);
+        return NoContent();
+    }
+
+    public sealed record CariAccountStatusRequest(bool? IsActive);
+
+    [HttpPut("{id:guid}/status")]
+    public async Task<IActionResult> SetStatus(Guid id, [FromBody] CariAccountStatusRequest request, CancellationToken cancellationToken)
+    {
+        if (!request.IsActive.HasValue) return BadRequest("Cari durumu gerekli.");
+        var account = await dbContext.CariAccounts.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (account is null) return NotFound();
+
+        account.IsActive = request.IsActive.Value;
+        await dbContext.SaveChangesAsync(cancellationToken);
         return NoContent();
     }
 

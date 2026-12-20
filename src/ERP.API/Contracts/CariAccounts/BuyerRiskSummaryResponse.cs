@@ -20,7 +20,8 @@ public sealed record BuyerRiskSummaryItemDto(
     string? TaxOffice,
     string? City,
     string? ContactPerson,
-    string? Notes);
+    string? Notes,
+    bool IsActive);
 
 public sealed record BuyerRiskSummaryResponse(
     int TotalBuyerCount,

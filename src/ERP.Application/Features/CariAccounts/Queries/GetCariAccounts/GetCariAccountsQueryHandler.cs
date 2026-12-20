@@ -24,6 +24,7 @@ public sealed class GetCariAccountsQueryHandler(ICariAccountRepository repositor
                 || (x.Phone != null && x.Phone.Contains(search, StringComparison.OrdinalIgnoreCase))
                 || (x.Email != null && x.Email.Contains(search, StringComparison.OrdinalIgnoreCase))
                 || (x.City != null && x.City.Contains(search, StringComparison.OrdinalIgnoreCase))
+                || (x.ContactPerson != null && x.ContactPerson.Contains(search, StringComparison.OrdinalIgnoreCase))
                 || (x.TaxNumber != null && x.TaxNumber.Contains(search, StringComparison.OrdinalIgnoreCase)));
         }
 
@@ -37,6 +38,8 @@ public sealed class GetCariAccountsQueryHandler(ICariAccountRepository repositor
                 _ => query
             };
         }
+
+        if (request.IsActive.HasValue) query = query.Where(account => account.IsActive == request.IsActive.Value);
 
         query = ApplySort(query, request.SortBy, request.SortDir);
 
@@ -62,7 +65,8 @@ public sealed class GetCariAccountsQueryHandler(ICariAccountRepository repositor
                 x.TaxOffice,
                 x.City,
                 x.ContactPerson,
-                x.Notes))
+                x.Notes,
+                x.IsActive))
             .ToList();
     }
 

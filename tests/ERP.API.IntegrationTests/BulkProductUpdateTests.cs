@@ -83,6 +83,70 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     private sealed record StockBalanceSample(Guid ProductId, decimal Balance);
 
     [Fact]
+    public async Task InactiveCariAccountsBlockNewTradeAndPreserveExistingOrders()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        using var other = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        var warehouseId = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var productId = await CreateProductAsync(client, "STATUS-P", "Test ürün");
+        using var create = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "STATUS-C", name = "Test cari", type = 3 });
+        create.EnsureSuccessStatusCode();
+        var accountId = await DeserializeGuidAsync(create);
+        var path = $"/api/cari-accounts/{accountId}";
+        using var active = JsonDocument.Parse(await client.GetStringAsync(path));
+        Assert.True(active.RootElement.GetProperty("isActive").GetBoolean());
+
+        Task<HttpResponseMessage> Purchase(string orderNo) => client.PostAsJsonAsync("/api/purchase-orders", new
+        {
+            orderNo, warehouseId, supplierCariAccountId = accountId, items = new[] { new { productId, quantity = 10, unitPrice = 5 } }
+        });
+        Task<HttpResponseMessage> Sale(string orderNo) => client.PostAsJsonAsync("/api/sales-orders", new
+        {
+            orderNo, warehouseId, customerCariAccountId = accountId, items = new[] { new { productId, quantity = 1, unitPrice = 10 } }
+        });
+        using var existing = await Purchase("STATUS-EXISTING");
+        existing.EnsureSuccessStatusCode();
+        var orderId = await DeserializeGuidAsync(existing);
+        var quotePayload = new
+        {
+            quoteNumber = "STATUS-Q", cariAccountId = accountId, customerName = "Test cari",
+            validUntilUtc = DateTime.UtcNow.AddDays(7), items = new[] { new { productId, productName = "Test ürün", quantity = 1, unitPrice = 10 } }
+        };
+        using var existingQuote = await client.PostAsJsonAsync("/api/quotes", quotePayload);
+        existingQuote.EnsureSuccessStatusCode();
+        var quoteId = await DeserializeGuidAsync(existingQuote);
+
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.PutAsJsonAsync(path + "/status", new { isActive = false })).StatusCode);
+        (await client.PutAsJsonAsync(path + "/status", new { isActive = false })).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync(path + "/status", new { isActive = false })).EnsureSuccessStatusCode();
+        using var inactive = JsonDocument.Parse(await client.GetStringAsync(path));
+        Assert.False(inactive.RootElement.GetProperty("isActive").GetBoolean());
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Purchase("STATUS-BLOCKED-P")).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Sale("STATUS-BLOCKED-S")).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"/api/quotes/{quoteId}/convert-to-order", new { warehouseId })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/api/supplier-quote-requests", new
+        {
+            title = "Pasif tedarikçi denemesi", warehouseId, supplierCariAccountIds = new[] { accountId },
+            items = new[] { new { productId, quantity = 1 } }
+        })).StatusCode);
+        using var hidden = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/suppliers?q=STATUS-C&isActive=true"));
+        Assert.Empty(hidden.RootElement.EnumerateArray());
+        using var summary = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/buyers/risk-summary?q=STATUS-C&isActive=false"));
+        Assert.False(Assert.Single(summary.RootElement.GetProperty("items").EnumerateArray()).GetProperty("isActive").GetBoolean());
+
+        (await client.PostAsync($"/api/purchase-orders/{orderId}/approve", null)).EnsureSuccessStatusCode();
+        using var past = JsonDocument.Parse(await client.GetStringAsync(path));
+        Assert.Equal(-50m, past.RootElement.GetProperty("currentBalance").GetDecimal());
+        using var recommendations = JsonDocument.Parse(await client.GetStringAsync($"/api/purchase-orders/recommendations?warehouseId={warehouseId}&supplierCariAccountId={accountId}"));
+        Assert.Empty(recommendations.RootElement.GetProperty("items").EnumerateArray());
+        (await client.PutAsJsonAsync(path + "/status", new { isActive = true })).EnsureSuccessStatusCode();
+        (await Sale("STATUS-REOPENED")).EnsureSuccessStatusCode();
+    }
+
+    [Fact]
     public async Task PayrollPermissionIsExplicitAndRevokedWithoutRelogin()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

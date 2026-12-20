@@ -18,4 +18,5 @@ public sealed record CariAccountDto(
     string? TaxOffice = null,
     string? City = null,
     string? ContactPerson = null,
-    string? Notes = null);
+    string? Notes = null,
+    bool IsActive = true);

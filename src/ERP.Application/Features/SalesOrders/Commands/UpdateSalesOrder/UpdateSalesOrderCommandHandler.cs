@@ -37,6 +37,11 @@ public sealed class UpdateSalesOrderCommandHandler(
             throw new ConflictException("Selected cari account is not a buyer/BCH account.");
         }
 
+        if (!buyerBch.IsActive && order.CustomerCariAccountId != request.CustomerCariAccountId)
+        {
+            throw new ConflictException("Pasif cari hesaba yeni sipariş oluşturulamaz.");
+        }
+
         if (await warehouseRepository.GetByIdAsync(request.WarehouseId, cancellationToken) is null)
         {
             throw new NotFoundException("Warehouse not found.");

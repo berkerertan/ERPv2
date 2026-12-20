@@ -37,6 +37,11 @@ public sealed class UpdatePurchaseOrderCommandHandler(
             throw new ConflictException("Selected cari account is not a supplier.");
         }
 
+        if (!supplier.IsActive && order.SupplierCariAccountId != request.SupplierCariAccountId)
+        {
+            throw new ConflictException("Pasif cari hesaba yeni sipariş oluşturulamaz.");
+        }
+
         if (await warehouseRepository.GetByIdAsync(request.WarehouseId, cancellationToken) is null)
         {
             throw new NotFoundException("Warehouse not found.");

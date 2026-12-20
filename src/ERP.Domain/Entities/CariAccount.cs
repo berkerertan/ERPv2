@@ -16,6 +16,7 @@ public sealed class CariAccount : TenantOwnedEntity
     public string? ContactPerson { get; set; }
     public string? Notes { get; set; }
     public CariType Type { get; set; }
+    public bool IsActive { get; set; } = true;
     public decimal RiskLimit { get; set; }
     public int MaturityDays { get; set; }
     public int SupplierLeadTimeDays { get; set; }

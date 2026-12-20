@@ -29,6 +29,7 @@ public sealed class GetCariAccountByIdQueryHandler(ICariAccountRepository reposi
             account.TaxOffice,
             account.City,
             account.ContactPerson,
-            account.Notes);
+            account.Notes,
+            account.IsActive);
     }
 }

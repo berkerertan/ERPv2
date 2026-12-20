@@ -35,7 +35,7 @@ public sealed class GetPurchaseRecommendationsQueryHandler(
             .Where(x => x.IsActive)
             .ToList();
         var suppliers = (await cariAccountRepository.GetAllAsync(cancellationToken))
-            .Where(x => x.Type is CariType.Supplier or CariType.Both)
+            .Where(x => x.IsActive && x.Type is (CariType.Supplier or CariType.Both))
             .ToDictionary(x => x.Id);
         var salesOrders = await salesOrderRepository.GetAllWithItemsAsync(cancellationToken);
         var purchaseOrders = await purchaseOrderRepository.GetAllWithItemsAsync(cancellationToken);
@@ -59,7 +59,7 @@ public sealed class GetPurchaseRecommendationsQueryHandler(
             .ToDictionary(group => group.Key, group => group.Sum(x => x.Quantity - x.ReceivedQuantity));
 
         var latestApprovedPurchaseByProduct = purchaseOrders
-            .Where(x => x.Status == OrderStatus.Approved)
+            .Where(x => x.Status == OrderStatus.Approved && suppliers.ContainsKey(x.SupplierCariAccountId))
             .SelectMany(
                 order => order.Items,
                 (order, item) => new

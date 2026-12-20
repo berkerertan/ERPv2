@@ -148,6 +148,11 @@ public sealed class SupplierQuoteRequestsController(ErpDbContext dbContext) : Co
             return BadRequest("En az bir urun ekleyin.");
         }
 
+        var supplierIds = request.SupplierCariAccountIds.Distinct().ToList();
+        if (await dbContext.CariAccounts.CountAsync(account => supplierIds.Contains(account.Id) && account.IsActive &&
+            (account.Type == CariType.Supplier || account.Type == CariType.Both), cancellationToken) != supplierIds.Count)
+            return Conflict("Aktif tedarikçi cari hesapları seçin.");
+
         var entity = new SupplierQuoteRequest
         {
             RequestNo = await GenerateRequestNoAsync(cancellationToken),
@@ -164,7 +169,7 @@ public sealed class SupplierQuoteRequestsController(ErpDbContext dbContext) : Co
                 TargetUnitPrice = x.TargetUnitPrice,
                 Notes = x.Notes?.Trim()
             }).ToList(),
-            Offers = request.SupplierCariAccountIds.Distinct().Select(supplierId => new SupplierQuoteOffer
+            Offers = supplierIds.Select(supplierId => new SupplierQuoteOffer
             {
                 SupplierCariAccountId = supplierId,
                 Status = SupplierQuoteOfferStatus.Pending
@@ -257,6 +262,10 @@ public sealed class SupplierQuoteRequestsController(ErpDbContext dbContext) : Co
         {
             return BadRequest("Secili teklifta urun yok.");
         }
+
+        if (!await dbContext.CariAccounts.AnyAsync(account => account.Id == offer.SupplierCariAccountId && account.IsActive &&
+            (account.Type == CariType.Supplier || account.Type == CariType.Both), cancellationToken))
+            return Conflict("Pasif tedarikçi için yeni sipariş oluşturulamaz.");
 
         var orderNo = await GeneratePurchaseOrderNoAsync(cancellationToken);
         var purchaseOrder = new PurchaseOrder

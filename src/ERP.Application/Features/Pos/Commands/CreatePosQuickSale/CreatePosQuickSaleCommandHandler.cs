@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Exceptions;
 using ERP.Domain.Entities;
 using ERP.Domain.Enums;
@@ -22,6 +22,11 @@ public sealed class CreatePosQuickSaleCommandHandler(
         if (buyerBch.Type == CariType.Supplier)
         {
             throw new ConflictException("Selected cari account is not a buyer/BCH account.");
+        }
+
+        if (!buyerBch.IsActive)
+        {
+            throw new ConflictException("Pasif cari hesaba satış yapılamaz.");
         }
 
         if (await warehouseRepository.GetByIdAsync(request.WarehouseId, cancellationToken) is null)

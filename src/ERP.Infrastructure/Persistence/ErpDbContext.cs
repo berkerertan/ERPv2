@@ -408,6 +408,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.Property(x => x.City).HasMaxLength(100);
             builder.Property(x => x.ContactPerson).HasMaxLength(150);
             builder.Property(x => x.Notes).HasMaxLength(1000);
+            builder.Property(x => x.IsActive).HasDefaultValue(true);
             builder.Property(x => x.RiskLimit).HasPrecision(18, 2);
             builder.Property(x => x.CurrentBalance).HasPrecision(18, 2);
             builder.HasMany(x => x.DebtItems)

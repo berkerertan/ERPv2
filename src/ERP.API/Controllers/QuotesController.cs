@@ -70,6 +70,9 @@ public sealed class QuotesController(ErpDbContext dbContext) : ControllerBase
         var validation = ValidateRequest(request);
         if (validation is not null) return BadRequest(validation);
 
+        if (request.CariAccountId.HasValue && !await IsActiveBuyer(request.CariAccountId.Value, cancellationToken))
+            return Conflict("Aktif bir alıcı cari hesabı seçin.");
+
         var quoteNumber = request.QuoteNumber.Trim();
         var codeExists = await dbContext.Quotes.AnyAsync(x => x.QuoteNumber.ToLower() == quoteNumber.ToLower(), cancellationToken);
         if (codeExists) return BadRequest("Quote number already exists.");
@@ -123,6 +126,10 @@ public sealed class QuotesController(ErpDbContext dbContext) : ControllerBase
 
         var validation = ValidateRequest(request);
         if (validation is not null) return BadRequest(validation);
+
+        if (request.CariAccountId.HasValue && request.CariAccountId != row.CariAccountId &&
+            !await IsActiveBuyer(request.CariAccountId.Value, cancellationToken))
+            return Conflict("Aktif bir alıcı cari hesabı seçin.");
 
         var quoteNumber = request.QuoteNumber.Trim();
         var codeExists = await dbContext.Quotes.AnyAsync(x => x.Id != id && x.QuoteNumber.ToLower() == quoteNumber.ToLower(), cancellationToken);
@@ -198,6 +205,9 @@ public sealed class QuotesController(ErpDbContext dbContext) : ControllerBase
         if (quote.CariAccountId is null)
             return BadRequest("Quote must have a CariAccountId to convert to order.");
 
+        if (!await IsActiveBuyer(quote.CariAccountId.Value, cancellationToken))
+            return Conflict("Pasif cari hesaba yeni sipariş oluşturulamaz.");
+
         var warehouseExists = await dbContext.Warehouses.AnyAsync(x => x.Id == request.WarehouseId, cancellationToken);
         if (!warehouseExists) return BadRequest("Warehouse not found.");
 
@@ -257,6 +267,10 @@ public sealed class QuotesController(ErpDbContext dbContext) : ControllerBase
     }
 
     /* ─── Helpers ───────────────────────────────────────────────── */
+
+    private Task<bool> IsActiveBuyer(Guid id, CancellationToken cancellationToken) =>
+        dbContext.CariAccounts.AnyAsync(account => account.Id == id && account.IsActive &&
+            (account.Type == CariType.BuyerBch || account.Type == CariType.Both), cancellationToken);
 
     private async Task<QuoteDto> MapToDto(Quote x, CancellationToken cancellationToken)
     {
