@@ -48,7 +48,7 @@ public sealed record CashTransactionDto(
     DateTime TransactionDateUtc,
     string? Description,
     string? ReferenceNo,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc, bool IsReconciliationLink = false);
 
 public sealed record BankAccountDto(
     Guid Id,

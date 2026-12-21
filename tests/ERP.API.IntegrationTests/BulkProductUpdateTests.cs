@@ -425,6 +425,16 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         using var cashRows = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/cash-transactions?cashAccountId={cash}"));
         Assert.Equal(buyer, cashRows.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == cashTransaction).GetProperty("cariAccountId").GetGuid());
 
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/accounting/cash-transactions/{cashTransaction}")).StatusCode);
+        string CashMatchPath(Guid id) => $"/api/accounting/cash-transactions/{id}/match-finance-movement";
+        (await client.DeleteAsync(CashMatchPath(cashTransaction))).EnsureSuccessStatusCode();
+        using var cashCandidates = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/cash-transactions/{cashTransaction}/match-candidates"));
+        Assert.Contains(cashCandidates.RootElement.EnumerateArray(), x => x.GetProperty("id").GetGuid() == directFinance);
+        (await client.PostAsync(CashMatchPath(cashTransaction) + "/" + directFinance, null)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/finance-movements/{directFinance}")).StatusCode);
+        (await client.DeleteAsync(CashMatchPath(cashTransaction))).EnsureSuccessStatusCode();
+        (await client.GetAsync($"/api/finance-movements/{directFinance}")).EnsureSuccessStatusCode();
+
         await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Create(cashPath, new { type = 1, amount = 10 })));
         using var cashAccounts = JsonDocument.Parse(await client.GetStringAsync("/api/accounting/cash-accounts"));
         Assert.Equal(105m, cashAccounts.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == cash).GetProperty("balance").GetDecimal());

@@ -840,7 +840,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         var rows = await query
             .OrderByDescending(x => x.TransactionDateUtc)
-            .Select(x => new CashTransactionDto(x.Id, x.CashAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc))
+            .Select(x => new CashTransactionDto(x.Id, x.CashAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsReconciliationLink))
             .ToListAsync(cancellationToken);
 
         return Ok(rows);
@@ -902,6 +902,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             CashAccountId = cashAccountId,
             CariAccountId = movement?.CariAccountId ?? request.CariAccountId,
             FinanceMovementId = request.FinanceMovementId,
+            IsReconciliationLink = movement is not null,
             Type = request.Type,
             Amount = request.Amount,
             TransactionDateUtc = request.TransactionDateUtc ?? DateTime.UtcNow,
@@ -926,6 +927,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         {
             return NotFound();
         }
+        if (tx.IsReconciliationLink) return Conflict("Önce kasa eşleştirmesini kaldırın.");
         if (tx.FinanceMovementId.HasValue && await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == tx.FinanceMovementId, cancellationToken))
             return Conflict("Çek veya senet tahsilatına bağlı kasa işlemi silinemez.");
 
@@ -975,17 +977,58 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             return BadRequest("Tutar, yön ve varsa cari hesap eşleşmelidir.");
         }
         if (await dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken) ||
-            await dbContext.CashTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken))
+            await dbContext.CashTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken) ||
+            await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == movement.Id, cancellationToken))
             return Conflict("Cari hareket bir kasa veya banka işlemine bağlı.");
 
         tx.FinanceMovementId = movement.Id;
-        tx.CariAccountId ??= movement.CariAccountId;
-        tx.ReferenceNo ??= movement.ReferenceNo;
+        tx.IsReconciliationLink = true;
         tx.UpdatedAtUtc = DateTime.UtcNow;
 
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return NoContent();
+    }
+
+    [HttpDelete("cash-transactions/{cashTransactionId:guid}/match-finance-movement")]
+    public async Task<IActionResult> UnmatchCashTransaction(Guid cashTransactionId, CancellationToken cancellationToken)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var tx = await dbContext.CashTransactions.SingleOrDefaultAsync(x => x.Id == cashTransactionId, cancellationToken);
+        if (tx is null) return NotFound();
+        if (!tx.FinanceMovementId.HasValue) return NoContent();
+        if (!tx.IsReconciliationLink) return Conflict("Bu bağlantı tahsilat veya ödeme kaydının parçasıdır.");
+        tx.FinanceMovementId = null;
+        tx.IsReconciliationLink = false;
+        tx.UpdatedAtUtc = DateTime.UtcNow;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return NoContent();
+    }
+
+    [HttpGet("cash-transactions/{cashTransactionId:guid}/match-candidates")]
+    public async Task<IActionResult> GetCashMatchCandidates(Guid cashTransactionId, CancellationToken cancellationToken)
+    {
+        var tx = await dbContext.CashTransactions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == cashTransactionId, cancellationToken);
+        if (tx is null) return NotFound();
+        if (tx.FinanceMovementId.HasValue || tx.Type is not (CashTransactionType.Collection or CashTransactionType.Payment) ||
+            !await dbContext.CashAccounts.AnyAsync(x => x.Id == tx.CashAccountId && x.Currency == "TRY", cancellationToken))
+            return Ok(Array.Empty<object>());
+
+        var type = tx.Type == CashTransactionType.Collection ? FinanceMovementType.Collection : FinanceMovementType.Payment;
+        var candidates = await (
+            from movement in dbContext.FinanceMovements.AsNoTracking()
+            join cari in dbContext.CariAccounts on movement.CariAccountId equals cari.Id
+            where movement.TenantAccountId == tx.TenantAccountId &&
+                movement.Type == type && movement.Amount == tx.Amount &&
+                (!tx.CariAccountId.HasValue || tx.CariAccountId == movement.CariAccountId) &&
+                !dbContext.BankTransactions.Any(x => x.FinanceMovementId == movement.Id) &&
+                !dbContext.CashTransactions.Any(x => x.FinanceMovementId == movement.Id) &&
+                !dbContext.CheckNotes.Any(x => x.RelatedFinanceMovementId == movement.Id)
+            orderby movement.MovementDateUtc descending, movement.Id
+            select new { movement.Id, cariName = cari.Name, movement.MovementDateUtc, movement.ReferenceNo }
+        ).Take(50).ToListAsync(cancellationToken);
+        return Ok(candidates);
     }
 
     [HttpGet("bank-accounts")]
@@ -1192,6 +1235,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             BankAccountId = bankAccountId,
             CariAccountId = movement?.CariAccountId ?? request.CariAccountId,
             FinanceMovementId = request.FinanceMovementId,
+            IsStatementMatch = movement is not null,
             Type = request.Type,
             Amount = request.Amount,
             TransactionDateUtc = request.TransactionDateUtc ?? DateTime.UtcNow,
@@ -1499,7 +1543,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             x.TransactionDateUtc,
             x.Description,
             x.ReferenceNo,
-            x.CreatedAtUtc);
+            x.CreatedAtUtc, x.IsReconciliationLink);
 
     private static BankAccountDto MapBankAccount(BankAccount x)
         => new(x.Id, x.BankName, x.BranchName, x.Iban, x.Currency, x.Balance, x.CreatedAtUtc);
