@@ -494,6 +494,31 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         return NoContent();
     }
 
+    [HttpGet("import-cards/template")]
+    [RequireSubscriptionFeature(SubscriptionFeatures.ExcelImport)]
+    public IActionResult ImportCardsTemplate()
+    {
+        using var workbook = new XLWorkbook();
+        var sheet = workbook.AddWorksheet("Cari kartlar");
+        string[] headers = ["Cari Kodu", "Cari Unvanı", "Telefon", "Tip", "Risk Limiti", "Vade Günü",
+            "E-posta", "Adres", "VKN/TCKN", "Vergi Dairesi", "Şehir", "Yetkili Kişi", "Notlar", "Teslim Süresi", "Durum"];
+        for (var column = 0; column < headers.Length; column++) sheet.Cell(1, column + 1).Value = headers[column];
+        sheet.Row(1).Style.Font.Bold = true;
+        sheet.Row(1).Style.Fill.BackgroundColor = XLColor.LightBlue;
+        foreach (var column in new[] { 1, 3, 4, 9, 15 }) sheet.Column(column).Style.NumberFormat.Format = "@";
+        sheet.Columns(1, headers.Length).AdjustToContents();
+        sheet.SheetView.FreezeRows(1);
+        var help = workbook.AddWorksheet("Açıklamalar");
+        help.Cell(1, 1).Value = "Cari Kodu ve Cari Unvanı zorunludur.";
+        help.Cell(2, 1).Value = "Tip: Alıcı, Tedarikçi veya Her İkisi. Boş bırakıldığında seçilen varsayılan kullanılır.";
+        help.Cell(3, 1).Value = "Vade 0–365, teslim süresi 0–120 gün. Durum: Aktif veya Pasif.";
+        help.Cell(4, 1).Value = "Güncellemede dosyada bulunmayan sütunlar korunur. Mevcut bir metin alanını temizlemek için hücreyi boş bırakın.";
+        help.Column(1).AdjustToContents();
+        using var stream = new MemoryStream();
+        workbook.SaveAs(stream);
+        return File(stream.ToArray(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "cari-kart-aktarim-sablonu.xlsx");
+    }
+
     [HttpPost("import-cards")]
     [RequireSubscriptionFeature(SubscriptionFeatures.ExcelImport)]
     [Consumes("multipart/form-data")]
@@ -507,12 +532,13 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         }
 
         var mapping = new CariImportColumnMapping(request.CodeColumn, request.NameColumn, request.PhoneColumn,
-            request.TypeColumn, request.RiskLimitColumn, request.MaturityDaysColumn, request.DefaultType, request.CodePrefix);
+            request.TypeColumn, request.RiskLimitColumn, request.MaturityDaysColumn, request.DefaultType, request.CodePrefix,
+            request.EmailColumn, request.AddressColumn, request.TaxNumberColumn, request.TaxOfficeColumn, request.CityColumn, request.ContactPersonColumn, request.NotesColumn, request.SupplierLeadTimeDaysColumn, request.IsActiveColumn);
         using var stream = new MemoryStream();
         await request.File.CopyToAsync(stream, cancellationToken);
-        var result = await mediator.Send(new ImportCariAccountsCommand(stream.ToArray(), request.UpsertExisting, mapping), cancellationToken);
+        var result = await mediator.Send(new ImportCariAccountsCommand(stream.ToArray(), request.UpsertExisting, mapping, request.PreviewOnly), cancellationToken);
         HttpContext.Features.Set(new ActivityLoggingMiddleware.OperationSummary(
-            $"Cari kart aktarımı • {result.CreatedCount} oluşturuldu, {result.UpdatedCount} güncellendi, {result.SkippedCount} atlandı, {result.FailedCount} hatalı."));
+            $"Cari kart {(request.PreviewOnly ? "önizlemesi" : "aktarımı")} • {result.CreatedCount} oluşturuldu, {result.UpdatedCount} güncellendi, {result.SkippedCount} atlandı, {result.FailedCount} hatalı."));
         return Ok(result);
     }
 

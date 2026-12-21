@@ -77,6 +77,80 @@ public sealed class BuyersBulkExcelImportTests
     }
 
     [Fact]
+    public async Task ImportCardTemplateSupportsContactStatusAndPreviewWithoutMutation()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        using var template = await client.GetAsync("/api/cari-accounts/import-cards/template");
+        template.EnsureSuccessStatusCode();
+        using var templateStream = new MemoryStream(await template.Content.ReadAsByteArrayAsync());
+        using var workbook = new XLWorkbook(templateStream);
+        var sheet = workbook.Worksheet(1);
+        var values = new[] { "001-CARI", "Örnek tedarikçi", "02121234567", "Tedarikçi", "2200,50", "45",
+            "contact@example.com", "Örnek adres", "0123456789", "Test dairesi", "Ankara", "Yetkili", "Not", "9", "Pasif" };
+        for (var index = 0; index < values.Length; index++) sheet.Cell(2, index + 1).Value = values[index];
+        sheet.Cell(3, 1).Value = "BAD-CARI";
+        sheet.Cell(3, 2).Value = "Hatalı cari";
+        sheet.Cell(3, 7).Value = "invalid-email";
+        using var stream = new MemoryStream();
+        workbook.SaveAs(stream);
+
+        async Task<JsonDocument> Import(byte[] bytes, bool preview, bool upsert)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(bytes), "File", "cards.xlsx");
+            form.Add(new StringContent("Supplier"), "DefaultType");
+            form.Add(new StringContent(preview.ToString()), "PreviewOnly");
+            form.Add(new StringContent(upsert.ToString()), "UpsertExisting");
+            using var response = await client.PostAsync("/api/cari-accounts/import-cards", form);
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.True(response.IsSuccessStatusCode, body);
+            return JsonDocument.Parse(body);
+        }
+
+        using var preview = await Import(stream.ToArray(), true, false);
+        Assert.Equal(1, preview.RootElement.GetProperty("createdCount").GetInt32());
+        Assert.Equal(1, preview.RootElement.GetProperty("failedCount").GetInt32());
+        using var before = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts?q=001-CARI"));
+        Assert.Empty(before.RootElement.EnumerateArray());
+        using var imported = await Import(stream.ToArray(), false, false);
+        Assert.Equal(1, imported.RootElement.GetProperty("createdCount").GetInt32());
+        Assert.Equal(1, imported.RootElement.GetProperty("failedCount").GetInt32());
+        using var records = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts?q=001-CARI"));
+        var record = Assert.Single(records.RootElement.EnumerateArray());
+        Assert.Equal("0123456789", record.GetProperty("taxNumber").GetString());
+        Assert.Equal("02121234567", record.GetProperty("phone").GetString());
+        Assert.Equal("contact@example.com", record.GetProperty("email").GetString());
+        Assert.Equal(2200.50m, record.GetProperty("riskLimit").GetDecimal());
+        Assert.Equal(45, record.GetProperty("maturityDays").GetInt32());
+        Assert.Equal(9, record.GetProperty("supplierLeadTimeDays").GetInt32());
+        Assert.Equal(2, record.GetProperty("type").GetInt32());
+        Assert.False(record.GetProperty("isActive").GetBoolean());
+
+        using var patchWorkbook = new XLWorkbook();
+        var patch = patchWorkbook.AddWorksheet("Partial");
+        patch.Cell(1, 1).Value = "Cari Kodu";
+        patch.Cell(1, 2).Value = "Cari Unvanı";
+        patch.Cell(1, 3).Value = "Notlar";
+        patch.Cell(2, 1).Value = "001-CARI";
+        patch.Cell(2, 2).Value = "Yeni unvan";
+        patch.Cell(2, 3).Value = "Güncel not";
+        using var patchStream = new MemoryStream();
+        patchWorkbook.SaveAs(patchStream);
+        using var update = await Import(patchStream.ToArray(), false, true);
+        Assert.Equal(1, update.RootElement.GetProperty("updatedCount").GetInt32());
+        using var updated = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts?q=001-CARI"));
+        var updatedRecord = Assert.Single(updated.RootElement.EnumerateArray());
+        Assert.Equal("Yeni unvan", updatedRecord.GetProperty("name").GetString());
+        Assert.Equal("Güncel not", updatedRecord.GetProperty("notes").GetString());
+        Assert.Equal("contact@example.com", updatedRecord.GetProperty("email").GetString());
+        Assert.Equal(9, updatedRecord.GetProperty("supplierLeadTimeDays").GetInt32());
+        Assert.Equal(2200.50m, updatedRecord.GetProperty("riskLimit").GetDecimal());
+        Assert.False(updatedRecord.GetProperty("isActive").GetBoolean());
+    }
+
+    [Fact]
     public async Task Buyers_Bulk_Excel_Import_Should_Create_Accounts_From_File_Names()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

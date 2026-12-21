@@ -6,4 +6,5 @@ namespace ERP.Application.Features.CariAccounts.Commands.ImportCariAccounts;
 public sealed record ImportCariAccountsCommand(
     byte[] FileContent,
     bool UpsertExisting,
-    CariImportColumnMapping? ColumnMapping) : IRequest<CariAccountImportResult>;
+    CariImportColumnMapping? ColumnMapping,
+    bool PreviewOnly = false) : IRequest<CariAccountImportResult>;

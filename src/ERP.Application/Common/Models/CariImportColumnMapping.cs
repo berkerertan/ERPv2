@@ -8,4 +8,13 @@ public sealed record CariImportColumnMapping(
     string? RiskLimitColumn,
     string? MaturityDaysColumn,
     string? DefaultType,
-    string? CodePrefix);
+    string? CodePrefix,
+    string? EmailColumn = null,
+    string? AddressColumn = null,
+    string? TaxNumberColumn = null,
+    string? TaxOfficeColumn = null,
+    string? CityColumn = null,
+    string? ContactPersonColumn = null,
+    string? NotesColumn = null,
+    string? SupplierLeadTimeDaysColumn = null,
+    string? IsActiveColumn = null);

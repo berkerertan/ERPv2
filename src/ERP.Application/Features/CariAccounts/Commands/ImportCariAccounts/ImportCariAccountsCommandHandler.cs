@@ -1,6 +1,7 @@
 using ERP.Application.Abstractions.Imports;
 using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Models;
+using ERP.Application.Features.CariAccounts.Commands.CreateCariAccount;
 using ERP.Domain.Entities;
 using ERP.Domain.Enums;
 using FluentValidation;
@@ -37,6 +38,7 @@ public sealed class ImportCariAccountsCommandHandler(
             return new CariAccountImportResult(0, 0, 0, 0, 0, Array.Empty<string>());
         }
 
+        var validator = new CreateCariAccountCommandValidator();
         var errors = new List<string>();
         var rowCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var created = 0;
@@ -53,8 +55,8 @@ public sealed class ImportCariAccountsCommandHandler(
         {
             var name = row.Name.Trim();
             var code = row.Code.Trim();
-            var phone = NormalizePhone(row.Phone);
-            var typeText = row.Type.Trim();
+            var phone = NormalizeText(row.Phone);
+            var typeText = row.Type?.Trim();
 
             if (string.IsNullOrWhiteSpace(name))
             {
@@ -98,9 +100,11 @@ public sealed class ImportCariAccountsCommandHandler(
                 continue;
             }
 
+            var existing = await repository.GetByCodeAsync(code, cancellationToken);
+
             if (string.IsNullOrWhiteSpace(typeText))
             {
-                typeText = defaultTypeText;
+                typeText = existing?.Type.ToString() ?? defaultTypeText;
             }
 
             if (!TryParseCariType(typeText, out var type))
@@ -121,6 +125,9 @@ public sealed class ImportCariAccountsCommandHandler(
                 continue;
             }
 
+            if (row.RiskLimit is null && existing is not null) riskLimit = existing.RiskLimit;
+            if (row.MaturityDays is null && existing is not null) maturityDays = existing.MaturityDays;
+
             if (riskLimit < 0)
             {
                 errors.Add($"Row {row.RowNumber}: Risk limit cannot be negative.");
@@ -139,40 +146,70 @@ public sealed class ImportCariAccountsCommandHandler(
                 continue;
             }
 
-            var existing = await repository.GetByCodeAsync(code, cancellationToken);
-
-            if (existing is null)
+            if (!TryParseInt(row.SupplierLeadTimeDays, out var leadTimeDays) || leadTimeDays is < 0 or > 120)
             {
-                await repository.AddAsync(new CariAccount
-                {
-                    Code = code,
-                    Name = name,
-                    Phone = phone,
-                    Type = type,
-                    RiskLimit = riskLimit,
-                    MaturityDays = maturityDays,
-                    CurrentBalance = 0m
-                }, cancellationToken);
+                errors.Add($"Satır {row.RowNumber}: Teslim süresi 0–120 gün arasında olmalıdır.");
+                continue;
+            }
+            if (row.SupplierLeadTimeDays is null && existing is not null) leadTimeDays = existing.SupplierLeadTimeDays;
 
-                created++;
+            var isActive = existing?.IsActive ?? true;
+            if (!string.IsNullOrWhiteSpace(row.IsActive) && !TryParseActivity(row.IsActive, out isActive))
+            {
+                errors.Add($"Satır {row.RowNumber}: Cari durum için Aktif, Pasif, 1 veya 0 girin.");
                 continue;
             }
 
-            if (!request.UpsertExisting)
+            var contact = new CreateCariAccountCommand(code, name, type, riskLimit, maturityDays, leadTimeDays,
+                row.Phone is null ? existing?.Phone : phone,
+                row.Email, row.Address, row.TaxNumber, row.TaxOffice, row.City, row.ContactPerson, row.Notes);
+            var validation = validator.Validate(contact);
+            if (!validation.IsValid)
+            {
+                errors.Add($"Satır {row.RowNumber}: {string.Join("; ", validation.Errors.Select(error => error.ErrorMessage))}");
+                continue;
+            }
+
+            if (existing is not null && !request.UpsertExisting)
             {
                 skipped++;
                 continue;
             }
 
-            existing.Name = name;
-            existing.Phone = phone;
-            existing.Type = type;
-            existing.RiskLimit = riskLimit;
-            existing.MaturityDays = maturityDays;
-            existing.UpdatedAtUtc = DateTime.UtcNow;
+            if (request.PreviewOnly)
+            {
+                if (existing is null) created++;
+                else updated++;
+                continue;
+            }
 
-            await repository.UpdateAsync(existing, cancellationToken);
-            updated++;
+            var account = existing ?? new CariAccount { Code = code };
+            account.Name = name;
+            account.Phone = contact.Phone;
+            account.Type = type;
+            account.RiskLimit = riskLimit;
+            account.MaturityDays = maturityDays;
+            account.SupplierLeadTimeDays = leadTimeDays;
+            account.IsActive = isActive;
+            if (row.Email is not null) account.Email = NormalizeText(row.Email);
+            if (row.Address is not null) account.Address = NormalizeText(row.Address);
+            if (row.TaxNumber is not null) account.TaxNumber = NormalizeText(row.TaxNumber);
+            if (row.TaxOffice is not null) account.TaxOffice = NormalizeText(row.TaxOffice);
+            if (row.City is not null) account.City = NormalizeText(row.City);
+            if (row.ContactPerson is not null) account.ContactPerson = NormalizeText(row.ContactPerson);
+            if (row.Notes is not null) account.Notes = NormalizeText(row.Notes);
+
+            if (existing is null)
+            {
+                await repository.AddAsync(account, cancellationToken);
+                created++;
+            }
+            else
+            {
+                account.UpdatedAtUtc = DateTime.UtcNow;
+                await repository.UpdateAsync(account, cancellationToken);
+                updated++;
+            }
         }
 
         return new CariAccountImportResult(
@@ -184,7 +221,7 @@ public sealed class ImportCariAccountsCommandHandler(
             errors);
     }
 
-    private static bool TryParseCariType(string typeText, out CariType type)
+    private static bool TryParseCariType(string? typeText, out CariType type)
     {
         type = default;
 
@@ -240,7 +277,14 @@ public sealed class ImportCariAccountsCommandHandler(
         return false;
     }
 
-    private static bool TryParseDecimal(string value, out decimal result)
+    private static bool TryParseActivity(string value, out bool isActive)
+    {
+        var normalized = Normalize(value);
+        isActive = normalized is "AKTIF" or "ACTIVE" or "TRUE" or "1" or "EVET";
+        return isActive || normalized is "PASIF" or "INACTIVE" or "FALSE" or "0" or "HAYIR";
+    }
+
+    private static bool TryParseDecimal(string? value, out decimal result)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
@@ -252,7 +296,7 @@ public sealed class ImportCariAccountsCommandHandler(
             || decimal.TryParse(value, NumberStyles.Number, CultureInfo.GetCultureInfo("tr-TR"), out result);
     }
 
-    private static bool TryParseInt(string value, out int result)
+    private static bool TryParseInt(string? value, out int result)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
@@ -264,7 +308,7 @@ public sealed class ImportCariAccountsCommandHandler(
             || int.TryParse(value, NumberStyles.Integer, CultureInfo.GetCultureInfo("tr-TR"), out result);
     }
 
-    private static string? NormalizePhone(string? value)
+    private static string? NormalizeText(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
         {

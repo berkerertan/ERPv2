@@ -16,7 +16,7 @@ public sealed class CariAccountRepository : EfRepository<CariAccount>, ICariAcco
     public async Task<CariAccount?> GetByCodeAsync(string code, CancellationToken cancellationToken = default)
     {
         return await _dbContext.CariAccounts.FirstOrDefaultAsync(
-            x => x.Code.ToLower() == code.ToLower(),
+            x => x.Code == code,
             cancellationToken);
     }
 }
