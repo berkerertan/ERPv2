@@ -299,10 +299,56 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
 
     private static decimal RoundSupplierAmount(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
 
+    public sealed record CariBalanceReconciliation(Guid CariAccountId, DateTime CheckedAtUtc, decimal RecordedBalance,
+        decimal LegacyBalance, decimal Sales, decimal Purchases, decimal PurchaseInvoiceAdjustments,
+        decimal Collections, decimal Payments, decimal SalesReturns, decimal PurchaseReturns,
+        decimal CalculatedBalance, decimal Difference, int UnpostedApprovedReturns);
+
+    [HttpGet("{id:guid}/balance-reconciliation")]
+    public async Task<ActionResult<CariBalanceReconciliation>> GetBalanceReconciliation(Guid id, CancellationToken token)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await dbContext.CariAccounts.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, token);
+        if (account is null) return NotFound();
+        var tenant = account.TenantAccountId;
+        var legacy = await dbContext.CariDebtItems.AsNoTracking()
+            .Where(row => row.TenantAccountId == tenant && row.CariAccountId == id)
+            .OrderByDescending(row => row.TransactionDate).ThenByDescending(row => row.CreatedAtUtc).ThenByDescending(row => row.Id)
+            .Select(row => row.RemainingBalance).FirstOrDefaultAsync(token);
+        var sales = (await dbContext.SalesOrders.AsNoTracking()
+            .Where(row => row.TenantAccountId == tenant && row.CustomerCariAccountId == id && row.Status == OrderStatus.Approved)
+            .Select(row => row.Items.Sum(item => item.Quantity * item.UnitPrice)).ToListAsync(token)).Sum(RoundSupplierAmount);
+        var purchaseRows = await dbContext.PurchaseOrders.AsNoTracking()
+            .Where(row => row.TenantAccountId == tenant && row.SupplierCariAccountId == id && row.Status == OrderStatus.Approved)
+            .Select(row => new { Ordered = row.Items.Sum(item => item.Quantity * item.UnitPrice),
+                Received = row.Items.Sum(item => item.ReceivedQuantity * item.UnitPrice), row.ReceiveSeparately, row.InvoiceBalanceAdjustment })
+            .ToListAsync(token);
+        var purchases = purchaseRows.Sum(row => RoundSupplierAmount(row.ReceiveSeparately ? row.Received : row.Ordered));
+        var adjustments = purchaseRows.Sum(row => row.InvoiceBalanceAdjustment);
+        var finance = await dbContext.FinanceMovements.AsNoTracking()
+            .Where(row => row.TenantAccountId == tenant && row.CariAccountId == id)
+            .GroupBy(row => row.Type).Select(group => new { Type = group.Key, Amount = group.Sum(row => row.Amount) })
+            .ToDictionaryAsync(row => row.Type, row => row.Amount, token);
+        var collections = finance.GetValueOrDefault(FinanceMovementType.Collection);
+        var payments = finance.GetValueOrDefault(FinanceMovementType.Payment);
+        var returns = await dbContext.Returns.AsNoTracking()
+            .Where(row => row.TenantAccountId == tenant && row.CariAccountId == id && row.Status == ReturnStatus.Approved)
+            .Select(row => new { row.Type, row.BalancePosted, Amount = row.Items.Sum(item => item.Quantity * item.UnitPrice) })
+            .ToListAsync(token);
+        var salesReturns = returns.Where(row => row.BalancePosted && row.Type == ReturnType.Sales).Sum(row => RoundSupplierAmount(row.Amount));
+        var purchaseReturns = returns.Where(row => row.BalancePosted && row.Type == ReturnType.Purchase).Sum(row => RoundSupplierAmount(row.Amount));
+        var calculated = legacy + sales - purchases - adjustments - collections + payments - salesReturns + purchaseReturns;
+        var recorded = account.CurrentBalance;
+        var result = new CariBalanceReconciliation(id, DateTime.UtcNow, recorded, legacy, sales, purchases, adjustments, collections,
+            payments, salesReturns, purchaseReturns, calculated, recorded - calculated, returns.Count(row => !row.BalancePosted));
+        await transaction.CommitAsync(token);
+        return Ok(result);
+    }
+
     public sealed record BuyerOrderRow(Guid Id, string OrderNo, DateTime OrderDateUtc, OrderStatus Status, decimal Amount);
     public sealed record BuyerFinanceRow(Guid Id, DateTime MovementDateUtc, FinanceMovementType Type, decimal Amount,
         string? Description, string? ReferenceNo);
-    public sealed record BuyerReturnRow(Guid Id, string ReturnNo, DateTime ReturnDateUtc, ReturnStatus Status, decimal Amount);
+    public sealed record BuyerReturnRow(Guid Id, string ReturnNo, DateTime ReturnDateUtc, ReturnStatus Status, decimal Amount, bool BalancePosted);
     public sealed record BuyerActivityOverview(CariAccountDto Account,
         int OrdersPage, bool HasMoreOrders, IReadOnlyList<BuyerOrderRow> Orders,
         int FinancePage, bool HasMoreFinance, IReadOnlyList<BuyerFinanceRow> Finance,
@@ -340,7 +386,7 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             .OrderByDescending(receipt => receipt.ReturnDateUtc).ThenBy(receipt => receipt.Id)
             .Skip((returnsPage - 1) * pageSize).Take(pageSize + 1)
             .Select(receipt => new BuyerReturnRow(receipt.Id, receipt.ReturnNo, receipt.ReturnDateUtc, receipt.Status,
-                receipt.Items.Sum(item => item.Quantity * item.UnitPrice))).ToListAsync(token);
+                receipt.Items.Sum(item => item.Quantity * item.UnitPrice), receipt.BalancePosted)).ToListAsync(token);
 
         return Ok(new BuyerActivityOverview(accountDto,
             ordersPage, orders.Count > pageSize, orders.Take(pageSize).Select(row => row with

@@ -12,7 +12,8 @@ public record ReturnListDto(
     DateTime ReturnDateUtc,
     int ItemCount,
     decimal TotalAmount,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc,
+    bool BalancePosted);
 
 public record ReturnItemDto(
     Guid Id,
@@ -35,7 +36,8 @@ public record ReturnDto(
     string? Reason,
     IReadOnlyList<ReturnItemDto> Items,
     decimal TotalAmount,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc,
+    bool BalancePosted);
 
 public record CreateReturnItemRequest(
     Guid ProductId,

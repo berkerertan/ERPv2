@@ -3193,6 +3193,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<bool>("BalancePosted")
+                        .HasColumnType("bit");
+
                     b.Property<Guid>("CariAccountId")
                         .HasColumnType("uniqueidentifier");
 

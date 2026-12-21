@@ -10,6 +10,7 @@ public sealed class Return : TenantOwnedEntity
     public Guid CariAccountId { get; set; }
     public Guid WarehouseId { get; set; }
     public ReturnStatus Status { get; set; } = ReturnStatus.Pending;
+    public bool BalancePosted { get; set; }
     public DateTime ReturnDateUtc { get; set; } = DateTime.UtcNow;
     public string? Reason { get; set; }
 

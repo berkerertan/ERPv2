@@ -18,7 +18,7 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
     [HttpPost("from-shipment-line/{lineId:guid}")]
     public async Task<IActionResult> Receive(Guid lineId, Receipt request, CancellationToken token)
     {
-        if (request.RequestId == Guid.Empty || request.Quantity <= 0 || decimal.Round(request.Quantity, 4) != request.Quantity)
+        if (request.RequestId == Guid.Empty || request.Quantity <= 0 || decimal.Round(request.Quantity, 3) != request.Quantity)
             return BadRequest("Geçerli bir iade miktarı ve işlem kimliği girin.");
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
@@ -50,6 +50,7 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
             WarehouseId = shipment.WarehouseId,
             CariAccountId = account.Id,
             Status = ReturnStatus.Approved,
+            BalancePosted = true,
             Items = [new ReturnItem
             {
                 WaybillItemId = line.Id, ProductId = line.ProductId, Quantity = request.Quantity, UnitPrice = line.UnitPrice
@@ -100,7 +101,7 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
             return new ReturnListDto(
                 x.Id, x.ReturnNo, x.Type,
                 x.CariAccountId, cariMap.GetValueOrDefault(x.CariAccountId, ""),
-                x.Status, x.ReturnDateUtc, items.Count, total, x.CreatedAtUtc);
+                x.Status, x.ReturnDateUtc, items.Count, total, x.CreatedAtUtc, x.BalancePosted);
         }).ToList();
 
         return Ok(result);
@@ -123,8 +124,22 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
     public async Task<ActionResult<Guid>> CreateReturn([FromBody] CreateReturnRequest request, CancellationToken cancellationToken)
     {
         if (request.Items.Count == 0) return BadRequest("At least one item is required.");
-
-        var returnNo = $"RT-{DateTime.UtcNow:yyyyMMddHHmmss}";
+        if (!Enum.IsDefined(request.Type) || request.Items.Any(item => item.Quantity <= 0 || item.Quantity > 999999999999999.999m ||
+            decimal.Round(item.Quantity, 3) != item.Quantity || item.UnitPrice < 0 || item.UnitPrice > 9999999999999999.99m ||
+            decimal.Round(item.UnitPrice, 2) != item.UnitPrice || item.UnitPrice > 0 && item.Quantity > 9999999999999999.99m / item.UnitPrice) ||
+            request.Items.Sum(item => item.Quantity * item.UnitPrice) > 9999999999999999.99m)
+            return BadRequest("İade türü, miktarı veya birim fiyatı geçersiz.");
+        var account = await dbContext.CariAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.CariAccountId, cancellationToken);
+        if (account is null) return NotFound("Cari hesap bulunamadı.");
+        if (request.Type == ReturnType.Sales && account.Type == CariType.Supplier ||
+            request.Type == ReturnType.Purchase && account.Type == CariType.BuyerBch)
+            return Conflict("İade türü cari hesapla uyumlu değil.");
+        if (!await dbContext.Warehouses.AnyAsync(x => x.Id == request.WarehouseId && x.TenantAccountId == account.TenantAccountId, cancellationToken))
+            return NotFound("Depo bulunamadı.");
+        var productIds = request.Items.Select(item => item.ProductId).Distinct().ToList();
+        if (await dbContext.Products.CountAsync(x => productIds.Contains(x.Id) && x.TenantAccountId == account.TenantAccountId, cancellationToken) != productIds.Count)
+            return NotFound("İade ürünlerinden biri bulunamadı.");
+        var returnNo = $"RT-{Guid.NewGuid():N}";
 
         var row = new Return
         {
@@ -157,13 +172,51 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Approve(Guid id, CancellationToken cancellationToken)
     {
-        var row = await dbContext.Returns.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var row = await dbContext.Returns.Include(x => x.Items).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (row is null) return NotFound();
+        if (row.Status == ReturnStatus.Approved && row.BalancePosted) return NoContent();
         if (row.Status != ReturnStatus.Pending) return BadRequest("Only pending returns can be approved.");
-
+        var account = await dbContext.CariAccounts.SingleOrDefaultAsync(x => x.Id == row.CariAccountId && x.TenantAccountId == row.TenantAccountId, cancellationToken);
+        if (account is null) return Conflict("İade cari hesabı bulunamadı.");
+        if (row.Type == ReturnType.Sales && account.Type == CariType.Supplier ||
+            row.Type == ReturnType.Purchase && account.Type == CariType.BuyerBch)
+            return Conflict("İade türü cari hesapla uyumlu değil.");
+        if (!Enum.IsDefined(row.Type) || row.Items.Count == 0 || row.Items.Any(item => item.Quantity <= 0 || decimal.Round(item.Quantity, 3) != item.Quantity ||
+            item.UnitPrice < 0 || item.UnitPrice > 0 && item.Quantity > 9999999999999999.99m / item.UnitPrice) ||
+            row.Items.Sum(item => item.Quantity * item.UnitPrice) > 9999999999999999.99m)
+            return Conflict("İade kalemleri geçersiz.");
+        if (!await dbContext.Warehouses.AnyAsync(x => x.Id == row.WarehouseId && x.TenantAccountId == row.TenantAccountId, cancellationToken))
+            return Conflict("İade deposu bulunamadı.");
+        var productIds = row.Items.Select(item => item.ProductId).Distinct().ToList();
+        if (await dbContext.Products.CountAsync(x => productIds.Contains(x.Id) && x.TenantAccountId == row.TenantAccountId, cancellationToken) != productIds.Count)
+            return Conflict("İade ürünlerinden biri bulunamadı.");
+        if (row.Type == ReturnType.Purchase)
+        {
+            var balances = await dbContext.StockMovements.AsNoTracking()
+                .Where(move => move.TenantAccountId == row.TenantAccountId && move.WarehouseId == row.WarehouseId && productIds.Contains(move.ProductId))
+                .GroupBy(move => move.ProductId)
+                .Select(group => new { ProductId = group.Key, Balance = group.Sum(move => move.Type == StockMovementType.In ? move.Quantity : -move.Quantity) })
+                .ToDictionaryAsync(result => result.ProductId, result => result.Balance, cancellationToken);
+            if (row.Items.GroupBy(item => item.ProductId).Any(group => group.Sum(item => item.Quantity) > balances.GetValueOrDefault(group.Key)))
+                return Conflict("Alış iadesi için yeterli stok yok.");
+        }
+        var now = DateTime.UtcNow;
+        var salesReturn = row.Type == ReturnType.Sales;
+        dbContext.StockMovements.AddRange(row.Items.Select(item => new StockMovement
+        {
+            WarehouseId = row.WarehouseId, ProductId = item.ProductId, Quantity = item.Quantity, UnitPrice = item.UnitPrice,
+            Type = salesReturn ? StockMovementType.In : StockMovementType.Out,
+            Reason = salesReturn ? StockMovementReason.ReturnIn : StockMovementReason.ReturnOut,
+            ReferenceNo = row.ReturnNo, MovementDateUtc = now
+        }));
+        var total = decimal.Round(row.Items.Sum(item => item.Quantity * item.UnitPrice), 2, MidpointRounding.AwayFromZero);
+        account.CurrentBalance += salesReturn ? -total : total;
         row.Status = ReturnStatus.Approved;
-        row.UpdatedAtUtc = DateTime.UtcNow;
+        row.BalancePosted = true;
+        row.UpdatedAtUtc = now;
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -171,6 +224,7 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Reject(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var row = await dbContext.Returns.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (row is null) return NotFound();
         if (row.Status != ReturnStatus.Pending) return BadRequest("Only pending returns can be rejected.");
@@ -178,6 +232,7 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
         row.Status = ReturnStatus.Rejected;
         row.UpdatedAtUtc = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -185,6 +240,7 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteReturn(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var row = await dbContext.Returns.Include(x => x.Items).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (row is null) return NotFound();
         if (row.Status == ReturnStatus.Approved) return Conflict("Approved returns cannot be deleted.");
@@ -192,6 +248,7 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
         foreach (var item in row.Items) item.MarkAsDeleted();
         row.MarkAsDeleted();
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -217,6 +274,6 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
             x.CariAccountId, cari?.Name ?? "",
             x.WarehouseId, wh?.Name ?? "",
             x.Status, x.ReturnDateUtc, x.Reason,
-            items, total, x.CreatedAtUtc);
+            items, total, x.CreatedAtUtc, x.BalancePosted);
     }
 }
