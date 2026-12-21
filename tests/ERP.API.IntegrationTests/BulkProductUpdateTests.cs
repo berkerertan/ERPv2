@@ -577,6 +577,22 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         duplicateLines.EnsureSuccessStatusCode();
         var rejected = await client.PostAsync("/api/sales-orders/" + await DeserializeGuidAsync(duplicateLines) + "/approve", null);
         Assert.Equal(System.Net.HttpStatusCode.Conflict, rejected.StatusCode);
+        (await client.PostAsJsonAsync("/api/finance-movements", new { cariAccountId = buyerId, type = 1, amount = 10m, referenceNo = "TAHSIL-01" })).EnsureSuccessStatusCode();
+        var overviewPath = $"/api/cari-accounts/{buyerId}/buyer-activity";
+        using var overview = JsonDocument.Parse(await client.GetStringAsync(overviewPath + "?pageSize=1"));
+        var overviewRoot = overview.RootElement;
+        Assert.Equal(25m, overviewRoot.GetProperty("account").GetProperty("currentBalance").GetDecimal());
+        Assert.True(overviewRoot.GetProperty("hasMoreOrders").GetBoolean());
+        Assert.Equal("TAHSIL-01", Assert.Single(overviewRoot.GetProperty("finance").EnumerateArray()).GetProperty("referenceNo").GetString());
+        Assert.Equal(5m, Assert.Single(overviewRoot.GetProperty("returns").EnumerateArray()).GetProperty("amount").GetDecimal());
+        using var next = JsonDocument.Parse(await client.GetStringAsync(overviewPath + "?pageSize=1&ordersPage=2"));
+        var approved = Assert.Single(next.RootElement.GetProperty("orders").EnumerateArray());
+        Assert.Equal("SEVK-01", approved.GetProperty("orderNo").GetString());
+        Assert.Equal(40m, approved.GetProperty("amount").GetDecimal());
+        Assert.False(next.RootElement.GetProperty("hasMoreOrders").GetBoolean());
+        using var other = factory.CreateClient();
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.GetAsync(overviewPath)).StatusCode);
     }
 
     [Fact]

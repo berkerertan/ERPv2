@@ -299,6 +299,58 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
 
     private static decimal RoundSupplierAmount(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
 
+    public sealed record BuyerOrderRow(Guid Id, string OrderNo, DateTime OrderDateUtc, OrderStatus Status, decimal Amount);
+    public sealed record BuyerFinanceRow(Guid Id, DateTime MovementDateUtc, FinanceMovementType Type, decimal Amount,
+        string? Description, string? ReferenceNo);
+    public sealed record BuyerReturnRow(Guid Id, string ReturnNo, DateTime ReturnDateUtc, ReturnStatus Status, decimal Amount);
+    public sealed record BuyerActivityOverview(CariAccountDto Account,
+        int OrdersPage, bool HasMoreOrders, IReadOnlyList<BuyerOrderRow> Orders,
+        int FinancePage, bool HasMoreFinance, IReadOnlyList<BuyerFinanceRow> Finance,
+        int ReturnsPage, bool HasMoreReturns, IReadOnlyList<BuyerReturnRow> Returns);
+
+    [HttpGet("{id:guid}/buyer-activity")]
+    public async Task<ActionResult<BuyerActivityOverview>> GetBuyerActivity(Guid id,
+        [FromQuery] int ordersPage = 1, [FromQuery] int financePage = 1, [FromQuery] int returnsPage = 1,
+        [FromQuery] int pageSize = 50, CancellationToken token = default)
+    {
+        if (pageSize is < 1 or > 200 || new[] { ordersPage, financePage, returnsPage }
+            .Any(page => page < 1 || (long)(page - 1) * pageSize > int.MaxValue))
+            return BadRequest("Geçerli bir sayfa ve 1–200 arasında satır sayısı girin.");
+        var buyer = await dbContext.CariAccounts.AsNoTracking().SingleOrDefaultAsync(account =>
+            account.Id == id && (account.Type == CariType.BuyerBch || account.Type == CariType.Both), token);
+        if (buyer is null) return NotFound();
+        var accountDto = new CariAccountDto(buyer.Id, buyer.Code, buyer.Name, buyer.Phone, buyer.Type,
+            buyer.RiskLimit, buyer.MaturityDays, buyer.SupplierLeadTimeDays, buyer.CurrentBalance,
+            buyer.Email, buyer.Address, buyer.TaxNumber, buyer.TaxOffice, buyer.City, buyer.ContactPerson, buyer.Notes, buyer.IsActive);
+
+        var orders = await dbContext.SalesOrders.AsNoTracking()
+            .Where(order => order.TenantAccountId == buyer.TenantAccountId && order.CustomerCariAccountId == id)
+            .OrderByDescending(order => order.OrderDateUtc).ThenBy(order => order.Id)
+            .Skip((ordersPage - 1) * pageSize).Take(pageSize + 1)
+            .Select(order => new BuyerOrderRow(order.Id, order.OrderNo, order.OrderDateUtc, order.Status,
+                order.Items.Sum(item => item.Quantity * item.UnitPrice))).ToListAsync(token);
+        var finance = await dbContext.FinanceMovements.AsNoTracking()
+            .Where(movement => movement.TenantAccountId == buyer.TenantAccountId && movement.CariAccountId == id)
+            .OrderByDescending(movement => movement.MovementDateUtc).ThenBy(movement => movement.Id)
+            .Skip((financePage - 1) * pageSize).Take(pageSize + 1)
+            .Select(movement => new BuyerFinanceRow(movement.Id, movement.MovementDateUtc, movement.Type,
+                movement.Amount, movement.Description, movement.ReferenceNo)).ToListAsync(token);
+        var returns = await dbContext.Returns.AsNoTracking()
+            .Where(receipt => receipt.TenantAccountId == buyer.TenantAccountId && receipt.CariAccountId == id && receipt.Type == ReturnType.Sales)
+            .OrderByDescending(receipt => receipt.ReturnDateUtc).ThenBy(receipt => receipt.Id)
+            .Skip((returnsPage - 1) * pageSize).Take(pageSize + 1)
+            .Select(receipt => new BuyerReturnRow(receipt.Id, receipt.ReturnNo, receipt.ReturnDateUtc, receipt.Status,
+                receipt.Items.Sum(item => item.Quantity * item.UnitPrice))).ToListAsync(token);
+
+        return Ok(new BuyerActivityOverview(accountDto,
+            ordersPage, orders.Count > pageSize, orders.Take(pageSize).Select(row => row with
+                { OrderDateUtc = DateTime.SpecifyKind(row.OrderDateUtc, DateTimeKind.Utc), Amount = RoundSupplierAmount(row.Amount) }).ToList(),
+            financePage, finance.Count > pageSize, finance.Take(pageSize).Select(row => row with
+                { MovementDateUtc = DateTime.SpecifyKind(row.MovementDateUtc, DateTimeKind.Utc) }).ToList(),
+            returnsPage, returns.Count > pageSize, returns.Take(pageSize).Select(row => row with
+                { ReturnDateUtc = DateTime.SpecifyKind(row.ReturnDateUtc, DateTimeKind.Utc), Amount = RoundSupplierAmount(row.Amount) }).ToList()));
+    }
+
     [HttpPost]
     [ProducesResponseType(typeof(Guid), StatusCodes.Status201Created)]
     public async Task<ActionResult<Guid>> Create([FromBody] CreateCariAccountRequest request, CancellationToken cancellationToken)

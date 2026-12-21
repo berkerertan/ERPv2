@@ -3242,6 +3242,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("WarehouseId");
 
+                    b.HasIndex("TenantAccountId", "CariAccountId", "Type", "ReturnDateUtc", "Id")
+                        .IsDescending(false, false, false, true, false)
+                        .HasFilter("[IsDeleted] = 0");
+
                     b.ToTable("Returns", (string)null);
                 });
 
@@ -3376,6 +3380,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantAccountId", "OrderNo")
                         .IsUnique()
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.HasIndex("TenantAccountId", "CustomerCariAccountId", "OrderDateUtc", "Id")
+                        .IsDescending(false, false, true, false)
                         .HasFilter("[IsDeleted] = 0");
 
                     b.ToTable("SalesOrders", (string)null);

@@ -857,6 +857,8 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         {
             builder.ToTable("SalesOrders");
             builder.HasIndex(x => new { x.TenantAccountId, x.OrderNo }).IsUnique().HasFilter("[IsDeleted] = 0");
+            builder.HasIndex(x => new { x.TenantAccountId, x.CustomerCariAccountId, x.OrderDateUtc, x.Id })
+                .IsDescending(false, false, true, false).HasFilter("[IsDeleted] = 0");
             builder.Property(x => x.OrderNo).HasMaxLength(30).IsRequired();
             builder.Property(x => x.ApprovedByUserName).HasMaxLength(100);
             builder.Property(x => x.CancelledByUserName).HasMaxLength(100);
@@ -1103,6 +1105,8 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<Return>(builder =>
         {
             builder.ToTable("Returns");
+            builder.HasIndex(x => new { x.TenantAccountId, x.CariAccountId, x.Type, x.ReturnDateUtc, x.Id })
+                .IsDescending(false, false, false, true, false).HasFilter("[IsDeleted] = 0");
             builder.Property(x => x.ReturnNo).HasMaxLength(50).IsRequired();
             builder.Property(x => x.Reason).HasMaxLength(1000);
             builder.HasOne<CariAccount>()
