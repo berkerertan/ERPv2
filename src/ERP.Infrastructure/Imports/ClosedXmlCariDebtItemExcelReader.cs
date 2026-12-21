@@ -291,6 +291,7 @@ public sealed class ClosedXmlCariDebtItemExcelReader : ICariDebtItemExcelReader
     {
         return value
             .Trim()
+            .Replace('ı', 'i')
             .ToUpperInvariant()
             .Replace("İ", "I")
             .Replace("Ç", "C")

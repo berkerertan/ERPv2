@@ -10,6 +10,69 @@ namespace ERP.API.IntegrationTests;
 public sealed class CariDebtItemsExportTests
 {
     [Fact]
+    public async Task LegacyRunningBalanceChangesPreserveOperationalCollections()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var id = await CreateBuyerAsync(client);
+        var path = $"/api/cari-accounts/{id}";
+        var items = path + "/debt-items";
+        var today = DateTime.UtcNow.Date;
+        object Row(DateTime date, decimal amount) => new
+        {
+            transactionDate = date, materialDescription = "Veresiye", quantity = 1,
+            listPrice = amount, salePrice = amount, totalAmount = amount, payment = 0m, remainingBalance = amount
+        };
+        async Task<Guid> Add(DateTime date, decimal amount)
+        {
+            using var response = await client.PostAsJsonAsync(items, Row(date, amount));
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadFromJsonAsync<Guid>();
+        }
+        async Task<decimal> Balance()
+        {
+            using var response = JsonDocument.Parse(await client.GetStringAsync(path));
+            return response.RootElement.GetProperty("currentBalance").GetDecimal();
+        }
+        var first = await Add(today.AddDays(-2), 100m);
+        (await client.PostAsJsonAsync("/api/finance-movements", new { cariAccountId = id, type = 1, amount = 30m })).EnsureSuccessStatusCode();
+        Assert.Equal(70m, await Balance());
+        var older = await Add(today.AddDays(-5), 40m);
+        Assert.Equal(70m, await Balance());
+        var latest = await Add(today, 150m);
+        Assert.Equal(120m, await Balance());
+        (await client.PutAsJsonAsync(items + $"/{older}", Row(today.AddDays(-5), 60m))).EnsureSuccessStatusCode();
+        Assert.Equal(120m, await Balance());
+        (await client.DeleteAsync(items + $"/{latest}")).EnsureSuccessStatusCode();
+        Assert.Equal(70m, await Balance());
+        (await client.DeleteAsync(items + $"/{first}")).EnsureSuccessStatusCode();
+        Assert.Equal(30m, await Balance());
+        (await client.DeleteAsync(items + $"/{older}")).EnsureSuccessStatusCode();
+        Assert.Equal(-30m, await Balance());
+
+        await Add(today, 200m);
+        using var workbook = new XLWorkbook();
+        var sheet = workbook.AddWorksheet("Veresiye");
+        sheet.Cell(1, 1).Value = "Tarih";
+        sheet.Cell(1, 2).Value = "Malzeme Açıklama";
+        sheet.Cell(1, 3).Value = "Kalan Bakiye";
+        sheet.Cell(2, 1).Value = today;
+        sheet.Cell(2, 2).Value = "Aktarılan bakiye";
+        sheet.Cell(2, 3).Value = 250m;
+        using var stream = new MemoryStream();
+        workbook.SaveAs(stream);
+        using var form = new MultipartFormDataContent();
+        form.Add(new ByteArrayContent(stream.ToArray()), "File", "balance.xlsx");
+        form.Add(new StringContent("true"), "ReplaceExisting");
+        using var import = await client.PostAsync(items + "/import-excel", form);
+        Assert.True(import.IsSuccessStatusCode, await import.Content.ReadAsStringAsync());
+        Assert.Equal(220m, await Balance());
+        using var imported = JsonDocument.Parse(await client.GetStringAsync(items));
+        Assert.Single(imported.RootElement.EnumerateArray());
+    }
+
+    [Fact]
     public async Task CariContactAndCommercialTermsPersistAcrossEdits()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

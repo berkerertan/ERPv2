@@ -39,16 +39,7 @@ public sealed class ImportCariDebtItemsCommandHandler(
             throw new ValidationException("Excel file could not be read. Please upload a valid .xlsx file.");
         }
 
-        if (request.ReplaceExisting)
-        {
-            var existingItems = await debtItemRepository.GetByCariAccountIdAsync(request.CariAccountId, cancellationToken);
-            foreach (var existingItem in existingItems)
-            {
-                await debtItemRepository.DeleteAsync(existingItem.Id, cancellationToken);
-            }
-        }
-
-        var created = 0;
+        var additions = new List<CariDebtItem>();
         var errors = new List<string>();
         DateTime? lastTransactionDate = null;
 
@@ -116,22 +107,14 @@ public sealed class ImportCariDebtItemsCommandHandler(
                 RemainingBalance = remainingBalance
             };
 
-            try
-            {
-                await debtItemRepository.AddAsync(item, cancellationToken);
-                created++;
-            }
-            catch (Exception)
-            {
-                errors.Add($"Row {row.RowNumber}: Could not persist row due database constraint.");
-            }
+            additions.Add(item);
         }
 
-        var latestItem = (await debtItemRepository.GetByCariAccountIdAsync(request.CariAccountId, cancellationToken)).FirstOrDefault();
-        account.CurrentBalance = latestItem?.RemainingBalance ?? 0m;
-        await cariAccountRepository.UpdateAsync(account, cancellationToken);
+        if (additions.Count > 0 || (request.ReplaceExisting && errors.Count == 0))
+            await debtItemRepository.ApplyChangesAsync(account.Id, additions, replaceExisting: request.ReplaceExisting,
+                cancellationToken: cancellationToken);
 
-        return new CariDebtItemImportResult(rows.Count, created, errors.Count, errors);
+        return new CariDebtItemImportResult(rows.Count, additions.Count, errors.Count, errors);
     }
 
     private static bool ShouldSkipRow(CariDebtItemExcelRow row)

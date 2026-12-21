@@ -28,9 +28,7 @@ public sealed class CreateCariDebtItemCommandHandler(
             RemainingBalance = request.RemainingBalance
         };
 
-        await debtItemRepository.AddAsync(item, cancellationToken);
-        account.CurrentBalance = request.RemainingBalance;
-        await cariAccountRepository.UpdateAsync(account, cancellationToken);
+        await debtItemRepository.ApplyChangesAsync(account.Id, [item], cancellationToken: cancellationToken);
 
         return item.Id;
     }

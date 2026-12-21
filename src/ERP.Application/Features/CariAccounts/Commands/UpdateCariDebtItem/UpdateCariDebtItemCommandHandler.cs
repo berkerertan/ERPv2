@@ -31,8 +31,6 @@ public sealed class UpdateCariDebtItemCommandHandler(
         item.Payment = request.Payment;
         item.RemainingBalance = request.RemainingBalance;
 
-        await debtItemRepository.UpdateAsync(item, cancellationToken);
-        account.CurrentBalance = request.RemainingBalance;
-        await cariAccountRepository.UpdateAsync(account, cancellationToken);
+        await debtItemRepository.ApplyChangesAsync(account.Id, [], updatedItem: item, cancellationToken: cancellationToken);
     }
 }

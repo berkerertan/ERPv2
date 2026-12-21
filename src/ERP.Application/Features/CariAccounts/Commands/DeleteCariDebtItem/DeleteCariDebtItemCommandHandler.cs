@@ -22,10 +22,6 @@ public sealed class DeleteCariDebtItemCommandHandler(
             throw new NotFoundException("Cari debt item not found for this cari account.");
         }
 
-        await debtItemRepository.DeleteAsync(request.CariDebtItemId, cancellationToken);
-
-        var remainingItems = await debtItemRepository.GetByCariAccountIdAsync(request.CariAccountId, cancellationToken);
-        account.CurrentBalance = remainingItems.FirstOrDefault()?.RemainingBalance ?? 0m;
-        await cariAccountRepository.UpdateAsync(account, cancellationToken);
+        await debtItemRepository.ApplyChangesAsync(account.Id, [], deletedItemId: item.Id, cancellationToken: cancellationToken);
     }
 }
