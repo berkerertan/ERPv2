@@ -19,4 +19,12 @@ public sealed class CariAccountRepository : EfRepository<CariAccount>, ICariAcco
             x => x.Code == code,
             cancellationToken);
     }
+
+    public async Task<CariAccount?> LockForBalanceUpdateAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var account = _dbContext.CariAccounts.Where(row => row.Id == id);
+        if (await account.ExecuteUpdateAsync(setters => setters.SetProperty(row => row.CurrentBalance, row => row.CurrentBalance), cancellationToken) == 0)
+            return null;
+        return await account.SingleAsync(cancellationToken);
+    }
 }

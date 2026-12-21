@@ -39,13 +39,14 @@ public sealed class FinanceMovementsController(IMediator mediator, ErpDbContext 
     [ProducesResponseType(typeof(Guid), StatusCodes.Status201Created)]
     public async Task<ActionResult<Guid>> Create([FromBody] CreateFinanceMovementRequest request, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var id = await mediator.Send(new CreateFinanceMovementCommand(
             request.CariAccountId,
             request.Type,
             request.Amount,
             request.Description,
             request.ReferenceNo), cancellationToken);
-
+        await transaction.CommitAsync(cancellationToken);
         return Created($"/api/finance-movements/{id}", id);
     }
 
@@ -54,7 +55,9 @@ public sealed class FinanceMovementsController(IMediator mediator, ErpDbContext 
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateFinanceMovementRequest request, CancellationToken cancellationToken)
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
-        if (await HasStatementMatch(id, cancellationToken)) return Conflict("Önce banka eşleştirmesini kaldırın.");
+        if (!await LockMovement(id, cancellationToken)) return NotFound();
+        var linkedReason = await GetMutationBlockReason(id, cancellationToken);
+        if (linkedReason is not null) return Conflict(linkedReason);
         var command = new UpdateFinanceMovementCommand(
             id,
             request.CariAccountId,
@@ -73,14 +76,29 @@ public sealed class FinanceMovementsController(IMediator mediator, ErpDbContext 
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
-        if (await HasStatementMatch(id, cancellationToken)) return Conflict("Önce banka eşleştirmesini kaldırın.");
+        if (!await LockMovement(id, cancellationToken)) return NotFound();
+        var linkedReason = await GetMutationBlockReason(id, cancellationToken);
+        if (linkedReason is not null) return Conflict(linkedReason);
         await mediator.Send(new DeleteFinanceMovementCommand(id), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
-    private Task<bool> HasStatementMatch(Guid id, CancellationToken token) =>
-        dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == id && x.IsStatementMatch, token);
+    private async Task<bool> LockMovement(Guid id, CancellationToken token) =>
+        await dbContext.FinanceMovements.Where(row => row.Id == id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Amount, row => row.Amount), token) != 0;
+
+    private async Task<string?> GetMutationBlockReason(Guid id, CancellationToken token)
+    {
+        if (await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == id, token))
+            return "Çek veya senet tahsilatına bağlı hareket değiştirilemez.";
+        if (await dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == id && x.IsStatementMatch, token))
+            return "Önce banka eşleştirmesini kaldırın.";
+        if (await dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == id, token) ||
+            await dbContext.CashTransactions.AnyAsync(x => x.FinanceMovementId == id, token))
+            return "Kasa veya banka kaydına bağlı hareketi ilgili finans işlemi üzerinden yönetin.";
+        return null;
+    }
 }
 
 

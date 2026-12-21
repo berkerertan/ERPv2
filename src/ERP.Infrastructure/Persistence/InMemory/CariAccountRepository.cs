@@ -14,6 +14,9 @@ public sealed class CariAccountRepository : InMemoryRepository<CariAccount>, ICa
 
     protected override List<CariAccount> Entities => _store.CariAccounts;
 
+    public Task<CariAccount?> LockForBalanceUpdateAsync(Guid id, CancellationToken cancellationToken = default) =>
+        GetByIdAsync(id, cancellationToken);
+
     public Task<CariAccount?> GetByCodeAsync(string code, CancellationToken cancellationToken = default)
     {
         lock (_store.SyncRoot)

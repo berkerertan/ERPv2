@@ -13,6 +13,43 @@ namespace ERP.API.IntegrationTests;
 public sealed class CariDebtItemsExportTests
 {
     [Fact]
+    public async Task ConcurrentFinanceMovementsPreserveBalanceAndMoveAtomically()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var buyer = await CreateBuyerAsync(client);
+        using var second = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "SECOND-FIN", name = "İkinci cari", type = 1 });
+        second.EnsureSuccessStatusCode();
+        var target = await second.Content.ReadFromJsonAsync<Guid>();
+        async Task<Guid> Collect()
+        {
+            using var response = await client.PostAsJsonAsync("/api/finance-movements", new { cariAccountId = buyer, type = 1, amount = 10m });
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<Guid>();
+        }
+        var movements = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Collect()));
+        async Task<decimal> Balance(Guid id)
+        {
+            using var json = JsonDocument.Parse(await client.GetStringAsync($"/api/cari-accounts/{id}"));
+            return json.RootElement.GetProperty("currentBalance").GetDecimal();
+        }
+        Assert.Equal(-80m, await Balance(buyer));
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/finance-movements", new { cariAccountId = buyer, type = 99, amount = 10m })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/finance-movements", new { cariAccountId = buyer, type = 1, amount = 0.001m })).StatusCode);
+        var movementPath = $"/api/finance-movements/{movements[0]}";
+        (await client.PutAsJsonAsync(movementPath, new { cariAccountId = target, type = 1, amount = 20m })).EnsureSuccessStatusCode();
+        Assert.Equal(-70m, await Balance(buyer));
+        Assert.Equal(-20m, await Balance(target));
+        (await client.DeleteAsync(movementPath)).EnsureSuccessStatusCode();
+        Assert.Equal(0m, await Balance(target));
+        using var reconciliation = JsonDocument.Parse(await client.GetStringAsync($"/api/cari-accounts/{buyer}/balance-reconciliation"));
+        Assert.Equal(0m, reconciliation.RootElement.GetProperty("difference").GetDecimal());
+        using var history = JsonDocument.Parse(await client.GetStringAsync($"/api/cari-accounts/{buyer}/balance-history"));
+        Assert.Equal(10, history.RootElement.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
     public async Task SqliteCariHistoryTracksCommittedBalanceChanges()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: true);

@@ -903,11 +903,14 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteCashTransaction(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var tx = await dbContext.CashTransactions.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (tx is null)
         {
             return NotFound();
         }
+        if (tx.FinanceMovementId.HasValue && await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == tx.FinanceMovementId, cancellationToken))
+            return Conflict("Çek veya senet tahsilatına bağlı kasa işlemi silinemez.");
 
         var account = await dbContext.CashAccounts.FirstOrDefaultAsync(x => x.Id == tx.CashAccountId, cancellationToken);
         if (account is not null)
@@ -922,6 +925,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         tx.MarkAsDeleted();
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -929,6 +933,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> MatchCashTransaction(Guid cashTransactionId, Guid financeMovementId, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var tx = await dbContext.CashTransactions.FirstOrDefaultAsync(x => x.Id == cashTransactionId, cancellationToken);
         if (tx is null)
         {
@@ -941,10 +946,20 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             return NotFound("Finance movement not found.");
         }
 
-        if (Math.Abs(tx.Amount - movement.Amount) > Tolerance)
+        if (tx.TenantAccountId != movement.TenantAccountId) return NotFound();
+        if (tx.FinanceMovementId == movement.Id) return NoContent();
+        if (tx.FinanceMovementId.HasValue) return Conflict("Kasa işlemi zaten eşleştirilmiş.");
+        if (!await dbContext.CashAccounts.AnyAsync(x => x.Id == tx.CashAccountId && x.Currency == "TRY", cancellationToken))
+            return BadRequest("Cari hareketler TL kasa hesaplarıyla eşleştirilebilir.");
+        if (tx.Amount != movement.Amount || (tx.CariAccountId.HasValue && tx.CariAccountId != movement.CariAccountId) ||
+            (tx.Type, movement.Type) is not ((CashTransactionType.Collection, FinanceMovementType.Collection) or
+                (CashTransactionType.Payment, FinanceMovementType.Payment)))
         {
-            return BadRequest("Amount mismatch between cash transaction and finance movement.");
+            return BadRequest("Tutar, yön ve varsa cari hesap eşleşmelidir.");
         }
+        if (await dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken) ||
+            await dbContext.CashTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken))
+            return Conflict("Cari hareket bir kasa veya banka işlemine bağlı.");
 
         tx.FinanceMovementId = movement.Id;
         tx.CariAccountId ??= movement.CariAccountId;
@@ -952,6 +967,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         tx.UpdatedAtUtc = DateTime.UtcNow;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -1167,6 +1183,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             return NotFound();
         }
         if (tx.IsStatementMatch) return Conflict("Önce banka eşleştirmesini kaldırın.");
+        if (tx.FinanceMovementId.HasValue && await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == tx.FinanceMovementId, cancellationToken))
+            return Conflict("Çek veya senet tahsilatına bağlı banka işlemi silinemez.");
 
         var account = await dbContext.BankAccounts.FirstOrDefaultAsync(x => x.Id == tx.BankAccountId, cancellationToken);
         if (account is not null)
@@ -1225,6 +1243,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             return NotFound("Finance movement not found.");
         }
 
+        if (tx.TenantAccountId != movement.TenantAccountId) return NotFound();
         if (tx.FinanceMovementId == movement.Id) return NoContent();
         if (tx.FinanceMovementId.HasValue) return Conflict("Banka işlemi zaten eşleştirilmiş.");
         if (!await dbContext.BankAccounts.AnyAsync(x => x.Id == tx.BankAccountId && x.Currency == "TRY", cancellationToken))
@@ -1267,11 +1286,14 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(typeof(CollectionPaymentResultDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<CollectionPaymentResultDto>> CreateCollectionPayment([FromBody] CreateCollectionPaymentRequest request, CancellationToken cancellationToken)
     {
-        if (request.Amount <= 0)
+        if (request.Amount <= 0 || request.Amount > 9999999999999999.99m || decimal.Round(request.Amount, 2) != request.Amount ||
+            !Enum.IsDefined(request.Type) || !Enum.IsDefined(request.Channel))
         {
-            return BadRequest("Amount must be greater than zero.");
+            return BadRequest("Geçerli tahsilat veya ödeme türü ve kuruş hassasiyetinde pozitif tutar girin.");
         }
-
+        await using var trx = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        await dbContext.CariAccounts.Where(x => x.Id == request.CariAccountId).ExecuteUpdateAsync(
+            setters => setters.SetProperty(x => x.CurrentBalance, x => x.CurrentBalance), cancellationToken);
         var cari = await dbContext.CariAccounts.FirstOrDefaultAsync(x => x.Id == request.CariAccountId, cancellationToken);
         if (cari is null)
         {
@@ -1288,10 +1310,9 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             return Conflict("Payment can only be used for supplier/both cari types.");
         }
 
-        await using var trx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-
         var movement = new FinanceMovement
         {
+            TenantAccountId = cari.TenantAccountId,
             CariAccountId = cari.Id,
             Type = request.Type,
             Amount = request.Amount,
@@ -1317,11 +1338,14 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         if (request.Channel == TreasuryChannel.Cash)
         {
-            var cashAccount = await dbContext.CashAccounts.FirstOrDefaultAsync(x => x.Id == request.TreasuryAccountId, cancellationToken);
+            var cashQuery = dbContext.CashAccounts.Where(x => x.Id == request.TreasuryAccountId && x.TenantAccountId == cari.TenantAccountId);
+            await cashQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+            var cashAccount = await cashQuery.FirstOrDefaultAsync(cancellationToken);
             if (cashAccount is null)
             {
                 return BadRequest("Cash account not found.");
             }
+            if (cashAccount.Currency != "TRY") return BadRequest("Cari tahsilat ve ödemeler TL hesaplarla gerçekleştirilmelidir.");
 
             var txType = request.Type == FinanceMovementType.Collection
                 ? CashTransactionType.Collection
@@ -1331,6 +1355,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
             var tx = new CashTransaction
             {
+                TenantAccountId = cari.TenantAccountId,
                 CashAccountId = cashAccount.Id,
                 CariAccountId = cari.Id,
                 FinanceMovementId = movement.Id,
@@ -1347,11 +1372,14 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         }
         else
         {
-            var bankAccount = await dbContext.BankAccounts.FirstOrDefaultAsync(x => x.Id == request.TreasuryAccountId, cancellationToken);
+            var bankQuery = dbContext.BankAccounts.Where(x => x.Id == request.TreasuryAccountId && x.TenantAccountId == cari.TenantAccountId);
+            await bankQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+            var bankAccount = await bankQuery.FirstOrDefaultAsync(cancellationToken);
             if (bankAccount is null)
             {
                 return BadRequest("Bank account not found.");
             }
+            if (bankAccount.Currency != "TRY") return BadRequest("Cari tahsilat ve ödemeler TL hesaplarla gerçekleştirilmelidir.");
 
             var txType = request.Type == FinanceMovementType.Collection
                 ? BankTransactionType.Collection
@@ -1361,6 +1389,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
             var tx = new BankTransaction
             {
+                TenantAccountId = cari.TenantAccountId,
                 BankAccountId = bankAccount.Id,
                 CariAccountId = cari.Id,
                 FinanceMovementId = movement.Id,

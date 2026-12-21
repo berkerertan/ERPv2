@@ -221,6 +221,10 @@ public sealed class CheckNotesController(ErpDbContext dbContext) : ControllerBas
     [ProducesResponseType(typeof(SettleCheckNoteResultDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<SettleCheckNoteResultDto>> SettleCheckNote(Guid id, [FromBody] SettleCheckNoteRequest request, CancellationToken cancellationToken)
     {
+        if (!Enum.IsDefined(request.Channel)) return BadRequest("Geçerli bir tahsilat kanalı seçin.");
+        await using var trx = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        await dbContext.CheckNotes.Where(x => x.Id == id).ExecuteUpdateAsync(
+            setters => setters.SetProperty(x => x.Status, x => x.Status), cancellationToken);
         var row = await dbContext.CheckNotes.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (row is null)
         {
@@ -232,7 +236,11 @@ public sealed class CheckNotesController(ErpDbContext dbContext) : ControllerBas
             return BadRequest("Check note is already finalized.");
         }
 
-        var cari = await dbContext.CariAccounts.FirstOrDefaultAsync(x => x.Id == row.CariAccountId, cancellationToken);
+        if (row.Currency != "TRY" || row.Amount <= 0 || decimal.Round(row.Amount, 2) != row.Amount)
+            return BadRequest("Cari çek/senet tahsilatı TL ve kuruş hassasiyetinde olmalıdır.");
+        var cariQuery = dbContext.CariAccounts.Where(x => x.Id == row.CariAccountId && x.TenantAccountId == row.TenantAccountId);
+        await cariQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.CurrentBalance, x => x.CurrentBalance), cancellationToken);
+        var cari = await cariQuery.FirstOrDefaultAsync(cancellationToken);
         if (cari is null)
         {
             return BadRequest("Cari account not found.");
@@ -248,8 +256,6 @@ public sealed class CheckNotesController(ErpDbContext dbContext) : ControllerBas
             return Conflict("Payable check/senet requires supplier/both cari type.");
         }
 
-        await using var trx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-
         var movementType = row.Direction == CheckNoteDirection.Receivable
             ? FinanceMovementType.Collection
             : FinanceMovementType.Payment;
@@ -257,6 +263,7 @@ public sealed class CheckNotesController(ErpDbContext dbContext) : ControllerBas
         var movementDateUtc = request.TransactionDateUtc ?? DateTime.UtcNow;
         var movement = new FinanceMovement
         {
+            TenantAccountId = row.TenantAccountId,
             CariAccountId = cari.Id,
             Type = movementType,
             Amount = row.Amount,
@@ -284,11 +291,14 @@ public sealed class CheckNotesController(ErpDbContext dbContext) : ControllerBas
 
         if (request.Channel == TreasuryChannel.Cash)
         {
-            var cashAccount = await dbContext.CashAccounts.FirstOrDefaultAsync(x => x.Id == request.TreasuryAccountId, cancellationToken);
+            var cashQuery = dbContext.CashAccounts.Where(x => x.Id == request.TreasuryAccountId && x.TenantAccountId == row.TenantAccountId);
+            await cashQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+            var cashAccount = await cashQuery.FirstOrDefaultAsync(cancellationToken);
             if (cashAccount is null)
             {
                 return BadRequest("Cash account not found.");
             }
+            if (cashAccount.Currency != "TRY") return BadRequest("Çek/senet TL kasa hesabıyla tahsil edilmelidir.");
 
             var txType = movementType == FinanceMovementType.Collection
                 ? CashTransactionType.Collection
@@ -298,6 +308,7 @@ public sealed class CheckNotesController(ErpDbContext dbContext) : ControllerBas
 
             var tx = new CashTransaction
             {
+                TenantAccountId = row.TenantAccountId,
                 CashAccountId = cashAccount.Id,
                 CariAccountId = cari.Id,
                 FinanceMovementId = movement.Id,
@@ -314,11 +325,14 @@ public sealed class CheckNotesController(ErpDbContext dbContext) : ControllerBas
         }
         else
         {
-            var bankAccount = await dbContext.BankAccounts.FirstOrDefaultAsync(x => x.Id == request.TreasuryAccountId, cancellationToken);
+            var bankQuery = dbContext.BankAccounts.Where(x => x.Id == request.TreasuryAccountId && x.TenantAccountId == row.TenantAccountId);
+            await bankQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+            var bankAccount = await bankQuery.FirstOrDefaultAsync(cancellationToken);
             if (bankAccount is null)
             {
                 return BadRequest("Bank account not found.");
             }
+            if (bankAccount.Currency != "TRY") return BadRequest("Çek/senet TL banka hesabıyla tahsil edilmelidir.");
 
             var txType = movementType == FinanceMovementType.Collection
                 ? BankTransactionType.Collection
@@ -328,6 +342,7 @@ public sealed class CheckNotesController(ErpDbContext dbContext) : ControllerBas
 
             var tx = new BankTransaction
             {
+                TenantAccountId = row.TenantAccountId,
                 BankAccountId = bankAccount.Id,
                 CariAccountId = cari.Id,
                 FinanceMovementId = movement.Id,

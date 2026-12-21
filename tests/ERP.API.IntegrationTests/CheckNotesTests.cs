@@ -75,6 +75,16 @@ public sealed class CheckNotesTests
             Assert.Equal(checkNoteId, settleDoc.RootElement.GetProperty("checkNoteId").GetGuid());
             Assert.Equal(4, settleDoc.RootElement.GetProperty("status").GetInt32());
             Assert.True(settleDoc.RootElement.GetProperty("financeMovementId").GetGuid() != Guid.Empty);
+            var movementId = settleDoc.RootElement.GetProperty("financeMovementId").GetGuid();
+            var cashTransactionId = settleDoc.RootElement.GetProperty("cashTransactionId").GetGuid();
+            using var movement = JsonDocument.Parse(await client.GetStringAsync($"/api/finance-movements/{movementId}"));
+            Assert.Equal("CheckNote", movement.RootElement.GetProperty("linkedSource").GetString());
+            using var movements = JsonDocument.Parse(await client.GetStringAsync("/api/finance-movements"));
+            Assert.Equal("CheckNote", Assert.Single(movements.RootElement.EnumerateArray(), row => row.GetProperty("id").GetGuid() == movementId).GetProperty("linkedSource").GetString());
+            Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"/api/finance-movements/{movementId}", new
+                { cariAccountId = cariId, type = 1, amount = 1m })).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/finance-movements/{movementId}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/accounting/cash-transactions/{cashTransactionId}")).StatusCode);
         }
 
         var detailResponse = await client.GetAsync($"/api/accounting/check-notes/{checkNoteId}");

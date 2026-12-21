@@ -1,5 +1,6 @@
 using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Exceptions;
+using ERP.Domain.Entities;
 using ERP.Domain.Enums;
 using MediatR;
 
@@ -15,8 +16,15 @@ public sealed class UpdateFinanceMovementCommandHandler(
         var movement = await financeMovementRepository.GetByIdAsync(request.FinanceMovementId, cancellationToken)
             ?? throw new NotFoundException("Finance movement not found.");
 
-        var targetCari = await cariAccountRepository.GetByIdAsync(request.CariAccountId, cancellationToken)
-            ?? throw new NotFoundException("Cari account not found.");
+        var accounts = new Dictionary<Guid, CariAccount>();
+        foreach (var id in new[] { movement.CariAccountId, request.CariAccountId }.Distinct().Order())
+        {
+            accounts[id] = await cariAccountRepository.LockForBalanceUpdateAsync(id, cancellationToken)
+                ?? throw new NotFoundException("Cari account not found.");
+            if (accounts[id].TenantAccountId != movement.TenantAccountId)
+                throw new NotFoundException("Cari account not found.");
+        }
+        var targetCari = accounts[request.CariAccountId];
 
         if (request.Type == FinanceMovementType.Collection && targetCari.Type == CariType.Supplier)
         {
@@ -38,8 +46,7 @@ public sealed class UpdateFinanceMovementCommandHandler(
         }
         else
         {
-            var previousCari = await cariAccountRepository.GetByIdAsync(movement.CariAccountId, cancellationToken)
-                ?? throw new NotFoundException("Previous cari account not found.");
+            var previousCari = accounts[movement.CariAccountId];
 
             previousCari.CurrentBalance -= oldDelta;
             targetCari.CurrentBalance += newDelta;

@@ -13,7 +13,7 @@ public sealed class CreateFinanceMovementCommandHandler(
 {
     public async Task<Guid> Handle(CreateFinanceMovementCommand request, CancellationToken cancellationToken)
     {
-        var cari = await cariAccountRepository.GetByIdAsync(request.CariAccountId, cancellationToken)
+        var cari = await cariAccountRepository.LockForBalanceUpdateAsync(request.CariAccountId, cancellationToken)
             ?? throw new NotFoundException("Cari account not found.");
 
         if (request.Type == FinanceMovementType.Collection && cari.Type == CariType.Supplier)
@@ -39,6 +39,7 @@ public sealed class CreateFinanceMovementCommandHandler(
 
         var movement = new FinanceMovement
         {
+            TenantAccountId = cari.TenantAccountId,
             CariAccountId = request.CariAccountId,
             Type = request.Type,
             Amount = request.Amount,

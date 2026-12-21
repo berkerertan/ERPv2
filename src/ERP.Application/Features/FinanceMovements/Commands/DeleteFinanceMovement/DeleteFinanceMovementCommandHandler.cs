@@ -15,8 +15,10 @@ public sealed class DeleteFinanceMovementCommandHandler(
         var movement = await financeMovementRepository.GetByIdAsync(request.FinanceMovementId, cancellationToken)
             ?? throw new NotFoundException("Finance movement not found.");
 
-        var cari = await cariAccountRepository.GetByIdAsync(movement.CariAccountId, cancellationToken)
+        var cari = await cariAccountRepository.LockForBalanceUpdateAsync(movement.CariAccountId, cancellationToken)
             ?? throw new NotFoundException("Cari account not found.");
+        if (cari.TenantAccountId != movement.TenantAccountId)
+            throw new NotFoundException("Cari account not found.");
 
         var delta = movement.Type == FinanceMovementType.Collection
             ? movement.Amount

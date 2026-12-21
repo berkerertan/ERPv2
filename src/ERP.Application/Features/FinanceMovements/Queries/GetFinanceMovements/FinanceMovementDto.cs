@@ -9,4 +9,5 @@ public sealed record FinanceMovementDto(
     decimal Amount,
     DateTime MovementDateUtc,
     string? Description,
-    string? ReferenceNo);
+    string? ReferenceNo,
+    string? LinkedSource = null);

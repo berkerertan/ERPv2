@@ -10,16 +10,7 @@ public sealed class GetFinanceMovementByIdQueryHandler(IFinanceMovementRepositor
 {
     public async Task<FinanceMovementDto> Handle(GetFinanceMovementByIdQuery request, CancellationToken cancellationToken)
     {
-        var movement = await financeMovementRepository.GetByIdAsync(request.FinanceMovementId, cancellationToken)
-            ?? throw new NotFoundException("Finance movement not found.");
-
-        return new FinanceMovementDto(
-            movement.Id,
-            movement.CariAccountId,
-            movement.Type,
-            movement.Amount,
-            movement.MovementDateUtc,
-            movement.Description,
-            movement.ReferenceNo);
+        var movements = await financeMovementRepository.GetDtosAsync(request.FinanceMovementId, cancellationToken);
+        return movements.SingleOrDefault() ?? throw new NotFoundException("Finance movement not found.");
     }
 }
