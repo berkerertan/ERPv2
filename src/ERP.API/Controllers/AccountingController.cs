@@ -850,12 +850,16 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(typeof(Guid), StatusCodes.Status201Created)]
     public async Task<ActionResult<Guid>> CreateCashTransaction(Guid cashAccountId, [FromBody] CreateCashTransactionRequest request, CancellationToken cancellationToken)
     {
-        if (request.Amount <= 0)
+        if (request.Amount <= 0 || request.Amount > 9999999999999999.99m ||
+            decimal.Round(request.Amount, 2) != request.Amount || !Enum.IsDefined(request.Type))
         {
-            return BadRequest("Amount must be greater than zero.");
+            return BadRequest("Geçerli işlem türü ve iki ondalık basamaklı pozitif tutar girin.");
         }
 
-        var account = await dbContext.CashAccounts.FirstOrDefaultAsync(x => x.Id == cashAccountId, cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var accountQuery = dbContext.CashAccounts.Where(x => x.Id == cashAccountId);
+        await accountQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+        var account = await accountQuery.FirstOrDefaultAsync(cancellationToken);
         if (account is null)
         {
             return NotFound("Cash account not found.");
@@ -863,28 +867,40 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         if (request.CariAccountId.HasValue)
         {
-            var cariExists = await dbContext.CariAccounts.AnyAsync(x => x.Id == request.CariAccountId.Value, cancellationToken);
+            var cariExists = await dbContext.CariAccounts.AnyAsync(x => x.Id == request.CariAccountId.Value && x.TenantAccountId == account.TenantAccountId, cancellationToken);
             if (!cariExists)
             {
                 return BadRequest("Cari account not found.");
             }
         }
 
+        FinanceMovement? movement = null;
         if (request.FinanceMovementId.HasValue)
         {
-            var movementExists = await dbContext.FinanceMovements.AnyAsync(x => x.Id == request.FinanceMovementId.Value, cancellationToken);
-            if (!movementExists)
-            {
-                return BadRequest("Finance movement not found.");
-            }
+            movement = await dbContext.FinanceMovements.FirstOrDefaultAsync(x =>
+                x.Id == request.FinanceMovementId.Value && x.TenantAccountId == account.TenantAccountId, cancellationToken);
+            if (movement is null)
+                return BadRequest("Cari hareket bulunamadı.");
+
+            if (account.Currency != "TRY" || movement.Amount != request.Amount ||
+                (request.CariAccountId.HasValue && request.CariAccountId != movement.CariAccountId) ||
+                (request.Type, movement.Type) is not ((CashTransactionType.Collection, FinanceMovementType.Collection) or
+                    (CashTransactionType.Payment, FinanceMovementType.Payment)))
+                return BadRequest("Tutar, para birimi, yön ve varsa cari hesap eşleşmelidir.");
+
+            if (await dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken) ||
+                await dbContext.CashTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken) ||
+                await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == movement.Id, cancellationToken))
+                return Conflict("Cari hareket başka bir finans işlemine bağlı.");
         }
 
         account.Balance += GetCashBalanceEffect(request.Type, request.Amount);
 
         var tx = new CashTransaction
         {
+            TenantAccountId = account.TenantAccountId,
             CashAccountId = cashAccountId,
-            CariAccountId = request.CariAccountId,
+            CariAccountId = movement?.CariAccountId ?? request.CariAccountId,
             FinanceMovementId = request.FinanceMovementId,
             Type = request.Type,
             Amount = request.Amount,
@@ -895,6 +911,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         dbContext.CashTransactions.Add(tx);
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return Created($"/api/accounting/cash-transactions/{tx.Id}", tx.Id);
     }
@@ -1123,12 +1140,16 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(typeof(Guid), StatusCodes.Status201Created)]
     public async Task<ActionResult<Guid>> CreateBankTransaction(Guid bankAccountId, [FromBody] CreateBankTransactionRequest request, CancellationToken cancellationToken)
     {
-        if (request.Amount <= 0)
+        if (request.Amount <= 0 || request.Amount > 9999999999999999.99m ||
+            decimal.Round(request.Amount, 2) != request.Amount || !Enum.IsDefined(request.Type))
         {
-            return BadRequest("Amount must be greater than zero.");
+            return BadRequest("Geçerli işlem türü ve iki ondalık basamaklı pozitif tutar girin.");
         }
 
-        var account = await dbContext.BankAccounts.FirstOrDefaultAsync(x => x.Id == bankAccountId, cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var accountQuery = dbContext.BankAccounts.Where(x => x.Id == bankAccountId);
+        await accountQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+        var account = await accountQuery.FirstOrDefaultAsync(cancellationToken);
         if (account is null)
         {
             return NotFound("Bank account not found.");
@@ -1136,28 +1157,40 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         if (request.CariAccountId.HasValue)
         {
-            var cariExists = await dbContext.CariAccounts.AnyAsync(x => x.Id == request.CariAccountId.Value, cancellationToken);
+            var cariExists = await dbContext.CariAccounts.AnyAsync(x => x.Id == request.CariAccountId.Value && x.TenantAccountId == account.TenantAccountId, cancellationToken);
             if (!cariExists)
             {
                 return BadRequest("Cari account not found.");
             }
         }
 
+        FinanceMovement? movement = null;
         if (request.FinanceMovementId.HasValue)
         {
-            var movementExists = await dbContext.FinanceMovements.AnyAsync(x => x.Id == request.FinanceMovementId.Value, cancellationToken);
-            if (!movementExists)
-            {
-                return BadRequest("Finance movement not found.");
-            }
+            movement = await dbContext.FinanceMovements.FirstOrDefaultAsync(x =>
+                x.Id == request.FinanceMovementId.Value && x.TenantAccountId == account.TenantAccountId, cancellationToken);
+            if (movement is null)
+                return BadRequest("Cari hareket bulunamadı.");
+
+            if (account.Currency != "TRY" || movement.Amount != request.Amount ||
+                (request.CariAccountId.HasValue && request.CariAccountId != movement.CariAccountId) ||
+                (request.Type, movement.Type) is not ((BankTransactionType.Collection, FinanceMovementType.Collection) or
+                    (BankTransactionType.Payment, FinanceMovementType.Payment)))
+                return BadRequest("Tutar, para birimi, yön ve varsa cari hesap eşleşmelidir.");
+
+            if (await dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken) ||
+                await dbContext.CashTransactions.AnyAsync(x => x.FinanceMovementId == movement.Id, cancellationToken) ||
+                await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == movement.Id, cancellationToken))
+                return Conflict("Cari hareket başka bir finans işlemine bağlı.");
         }
 
         account.Balance += GetBankBalanceEffect(request.Type, request.Amount);
 
         var tx = new BankTransaction
         {
+            TenantAccountId = account.TenantAccountId,
             BankAccountId = bankAccountId,
-            CariAccountId = request.CariAccountId,
+            CariAccountId = movement?.CariAccountId ?? request.CariAccountId,
             FinanceMovementId = request.FinanceMovementId,
             Type = request.Type,
             Amount = request.Amount,
@@ -1168,6 +1201,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         dbContext.BankTransactions.Add(tx);
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return Created($"/api/accounting/bank-transactions/{tx.Id}", tx.Id);
     }

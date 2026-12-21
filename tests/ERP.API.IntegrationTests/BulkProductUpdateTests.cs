@@ -413,6 +413,22 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         var finance = await Create("/api/finance-movements", new { cariAccountId = buyer, type = 1, amount = 100 });
         var bank = await Create("/api/accounting/bank-accounts", new { bankName = "Test Bank", branchName = "Merkez", iban = "TR330006100519786457841326" });
         var bankPath = $"/api/accounting/bank-accounts/{bank}/transactions";
+        var cash = await Create("/api/accounting/cash-accounts", new { code = "MATCH-CASH", name = "Kasa" });
+        var cashPath = $"/api/accounting/cash-accounts/{cash}/transactions";
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(cashPath, new { type = 99, amount = 100 })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(bankPath, new { type = 1, amount = 100.001m })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(cashPath, new { type = 2, amount = 100, financeMovementId = finance })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(bankPath, new { type = 1, amount = 99, financeMovementId = finance })).StatusCode);
+        var directFinance = await Create("/api/finance-movements", new { cariAccountId = buyer, type = 1, amount = 25 });
+        var cashTransaction = await Create(cashPath, new { type = 1, amount = 25, financeMovementId = directFinance });
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(bankPath, new { type = 1, amount = 25, financeMovementId = directFinance })).StatusCode);
+        using var cashRows = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/cash-transactions?cashAccountId={cash}"));
+        Assert.Equal(buyer, cashRows.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == cashTransaction).GetProperty("cariAccountId").GetGuid());
+
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Create(cashPath, new { type = 1, amount = 10 })));
+        using var cashAccounts = JsonDocument.Parse(await client.GetStringAsync("/api/accounting/cash-accounts"));
+        Assert.Equal(105m, cashAccounts.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == cash).GetProperty("balance").GetDecimal());
+
         var first = await Create(bankPath, new { type = 1, amount = 100 });
         var other = await Create(bankPath, new { type = 1, amount = 100 });
         string MatchPath(Guid id) => $"/api/accounting/bank-transactions/{id}/match-finance-movement";
