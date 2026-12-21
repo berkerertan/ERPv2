@@ -566,7 +566,46 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasFilter("[IsDeleted] = 0");
 
-                    b.ToTable("CariAccounts", (string)null);
+                    b.ToTable("CariAccounts", null, t =>
+                        {
+                            t.HasTrigger("TR_CariAccounts_BalanceHistory");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("ERP.Domain.Entities.CariBalanceHistory", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<decimal>("Balance")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<Guid>("CariAccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal?>("PreviousBalance")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTime>("RecordedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("TenantAccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CariAccountId");
+
+                    b.HasIndex("TenantAccountId", "CariAccountId", "RecordedAtUtc", "Id");
+
+                    b.ToTable("CariBalanceHistory", (string)null);
                 });
 
             modelBuilder.Entity("ERP.Domain.Entities.CariDebtItem", b =>
@@ -4338,6 +4377,15 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasOne("ERP.Domain.Entities.TenantAccount", null)
                         .WithMany()
                         .HasForeignKey("TenantAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ERP.Domain.Entities.CariBalanceHistory", b =>
+                {
+                    b.HasOne("ERP.Domain.Entities.CariAccount", null)
+                        .WithMany()
+                        .HasForeignKey("CariAccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

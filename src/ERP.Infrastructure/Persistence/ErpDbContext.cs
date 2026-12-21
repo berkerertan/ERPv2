@@ -32,6 +32,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
     public DbSet<BankTransaction> BankTransactions => Set<BankTransaction>();
 
     public DbSet<CariAccount> CariAccounts => Set<CariAccount>();
+    public DbSet<CariBalanceHistory> CariBalanceHistory => Set<CariBalanceHistory>();
     public DbSet<CariDebtItem> CariDebtItems => Set<CariDebtItem>();
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<Branch> Branches => Set<Branch>();
@@ -396,7 +397,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
 
         modelBuilder.Entity<CariAccount>(builder =>
         {
-            builder.ToTable("CariAccounts");
+            builder.ToTable("CariAccounts", table => table.HasTrigger("TR_CariAccounts_BalanceHistory"));
             builder.HasIndex(x => new { x.TenantAccountId, x.Code }).IsUnique().HasFilter("[IsDeleted] = 0");
             builder.Property(x => x.Code).HasMaxLength(25).IsRequired();
             builder.Property(x => x.Name).HasMaxLength(150).IsRequired();
@@ -417,6 +418,17 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
                 .OnDelete(DeleteBehavior.Restrict);
 
             ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<CariBalanceHistory>(builder =>
+        {
+            builder.ToTable("CariBalanceHistory");
+            builder.Property(x => x.Id).ValueGeneratedOnAdd();
+            builder.Property(x => x.PreviousBalance).HasPrecision(18, 2);
+            builder.Property(x => x.Balance).HasPrecision(18, 2);
+            builder.HasIndex(x => new { x.TenantAccountId, x.CariAccountId, x.RecordedAtUtc, x.Id });
+            builder.HasOne<CariAccount>().WithMany().HasForeignKey(x => x.CariAccountId).OnDelete(DeleteBehavior.Restrict);
+            builder.HasQueryFilter(x => BypassTenantFilter || x.TenantAccountId == CurrentTenantIdOrEmpty);
         });
 
         modelBuilder.Entity<CariDebtItem>(builder =>

@@ -526,6 +526,56 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 "SELECT COUNT(*) AS Value FROM pragma_table_info('PurchaseOrders') WHERE name = 'InvoiceBalanceAdjustment'").SingleAsync();
             if (adjustmentColumn == 0)
                 await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE PurchaseOrders ADD COLUMN InvoiceBalanceAdjustment TEXT NOT NULL DEFAULT '0.0'");
+            var cariColumns = await dbContext.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('CariAccounts')").ToListAsync();
+            foreach (var (column, sql) in new[]
+            {
+                ("Email", "ALTER TABLE CariAccounts ADD COLUMN Email TEXT NULL"),
+                ("Address", "ALTER TABLE CariAccounts ADD COLUMN Address TEXT NULL"),
+                ("TaxNumber", "ALTER TABLE CariAccounts ADD COLUMN TaxNumber TEXT NULL"),
+                ("TaxOffice", "ALTER TABLE CariAccounts ADD COLUMN TaxOffice TEXT NULL"),
+                ("City", "ALTER TABLE CariAccounts ADD COLUMN City TEXT NULL"),
+                ("ContactPerson", "ALTER TABLE CariAccounts ADD COLUMN ContactPerson TEXT NULL"),
+                ("Notes", "ALTER TABLE CariAccounts ADD COLUMN Notes TEXT NULL")
+            })
+            {
+                if (!cariColumns.Contains(column))
+                    await dbContext.Database.ExecuteSqlRawAsync(sql);
+            }
+            if (!cariColumns.Contains("IsActive"))
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE CariAccounts ADD COLUMN IsActive INTEGER NOT NULL DEFAULT 1");
+            var postedReturnColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('Returns') WHERE name = 'BalancePosted'").SingleAsync();
+            if (postedReturnColumn == 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE Returns ADD COLUMN BalancePosted INTEGER NOT NULL DEFAULT 0");
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    UPDATE Returns SET BalancePosted = 1 WHERE Status = 2 AND Type = 1 AND IsDeleted = 0
+                    AND EXISTS (SELECT 1 FROM ReturnItems i WHERE i.ReturnId = Returns.Id
+                        AND i.TenantAccountId = Returns.TenantAccountId AND i.WaybillItemId IS NOT NULL AND i.IsDeleted = 0)
+                    """);
+            }
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS CariBalanceHistory (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT, TenantAccountId TEXT NOT NULL,
+                    CariAccountId TEXT NOT NULL REFERENCES CariAccounts(Id) ON DELETE RESTRICT,
+                    RecordedAtUtc TEXT NOT NULL, PreviousBalance TEXT NULL, Balance TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS IX_CariBalanceHistory_TenantAccountId_CariAccountId_RecordedAtUtc_Id
+                    ON CariBalanceHistory(TenantAccountId, CariAccountId, RecordedAtUtc, Id);
+                INSERT INTO CariBalanceHistory (TenantAccountId, CariAccountId, RecordedAtUtc, PreviousBalance, Balance)
+                    SELECT TenantAccountId, Id, strftime('%Y-%m-%d %H:%M:%f','now'), NULL, CurrentBalance FROM CariAccounts a
+                    WHERE a.IsDeleted = 0 AND NOT EXISTS (SELECT 1 FROM CariBalanceHistory h WHERE h.CariAccountId = a.Id);
+                CREATE TRIGGER IF NOT EXISTS TR_CariAccounts_BalanceHistory_Insert AFTER INSERT ON CariAccounts
+                    WHEN NEW.IsDeleted = 0 BEGIN
+                    INSERT INTO CariBalanceHistory (TenantAccountId, CariAccountId, RecordedAtUtc, PreviousBalance, Balance)
+                        VALUES (NEW.TenantAccountId, NEW.Id, strftime('%Y-%m-%d %H:%M:%f','now'), NULL, NEW.CurrentBalance);
+                    END;
+                CREATE TRIGGER IF NOT EXISTS TR_CariAccounts_BalanceHistory_Update AFTER UPDATE ON CariAccounts
+                    WHEN NEW.IsDeleted = 0 AND NEW.CurrentBalance <> OLD.CurrentBalance BEGIN
+                    INSERT INTO CariBalanceHistory (TenantAccountId, CariAccountId, RecordedAtUtc, PreviousBalance, Balance)
+                        VALUES (NEW.TenantAccountId, NEW.Id, strftime('%Y-%m-%d %H:%M:%f','now'), OLD.CurrentBalance, NEW.CurrentBalance);
+                    END;
+                """);
             await transaction.CommitAsync();
             return;
         }

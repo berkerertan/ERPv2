@@ -11,9 +11,11 @@ namespace ERP.API.IntegrationTests;
 
 public sealed class ErpApiWebApplicationFactory(
     bool enforceAuthorization,
-    IReadOnlyDictionary<string, string?>? additionalSettings = null) : WebApplicationFactory<Program>
+    IReadOnlyDictionary<string, string?>? additionalSettings = null,
+    bool useSqlite = false) : WebApplicationFactory<Program>
 {
     private readonly string _databaseName = $"ERPv2Test_{Guid.NewGuid():N}";
+    private readonly string _sqlitePath = Path.Combine(Path.GetTempPath(), $"ERPv2Test_{Guid.NewGuid():N}.db");
 
     public override async ValueTask DisposeAsync()
     {
@@ -21,7 +23,7 @@ public sealed class ErpApiWebApplicationFactory(
         {
             await using var scope = Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<ErpDbContext>();
-            if (db.Database.GetDbConnection().Database == _databaseName)
+            if (useSqlite || db.Database.GetDbConnection().Database == _databaseName)
                 await db.Database.EnsureDeletedAsync();
         }
         finally
@@ -33,11 +35,16 @@ public sealed class ErpApiWebApplicationFactory(
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
-        var testConnection = $"Server=(localdb)\\MSSQLLocalDB;Database={_databaseName};Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true";
+        var testConnection = useSqlite ? $"Data Source={_sqlitePath}" :
+            $"Server=(localdb)\\MSSQLLocalDB;Database={_databaseName};Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true";
         builder.ConfigureServices(services =>
         {
             services.RemoveAll<IDbContextOptionsConfiguration<ErpDbContext>>();
-            services.AddDbContext<ErpDbContext>(options => options.UseSqlServer(testConnection));
+            services.AddDbContext<ErpDbContext>(options =>
+            {
+                if (useSqlite) options.UseSqlite(testConnection);
+                else options.UseSqlServer(testConnection);
+            });
         });
 
         builder.ConfigureAppConfiguration((_, configBuilder) =>
@@ -46,6 +53,8 @@ public sealed class ErpApiWebApplicationFactory(
             {
                 ["ConnectionStrings:DefaultConnection"] =
                     testConnection,
+                ["Database:Provider"] = useSqlite ? "Sqlite" : "SqlServer",
+                ["Database:SqlitePath"] = useSqlite ? _sqlitePath : null,
                 ["Security:EnforceAuthorization"] = enforceAuthorization ? "true" : "false",
                 ["TenantResolution:EnableDevelopmentFallback"] = "true",
                 ["TenantResolution:DefaultTenantCode"] = "demo-tier3",

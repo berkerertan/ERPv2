@@ -345,6 +345,43 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
         return Ok(result);
     }
 
+    public sealed record CariBalanceHistoryRow(long Id, DateTime RecordedAtUtc, decimal? PreviousBalance, decimal Balance, decimal? Change);
+    public sealed record CariBalanceHistoryOverview(Guid CariAccountId, DateOnly FromDate, DateOnly ToDate,
+        DateTime? HistoryAvailableFromUtc, decimal? OpeningBalance, decimal? ClosingBalance,
+        int Page, bool HasMore, IReadOnlyList<CariBalanceHistoryRow> Entries);
+
+    [HttpGet("{id:guid}/balance-history")]
+    public async Task<ActionResult<CariBalanceHistoryOverview>> GetBalanceHistory(Guid id,
+        [FromQuery] DateOnly? fromDate = null, [FromQuery] DateOnly? toDate = null,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken token = default)
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var end = toDate ?? today;
+        var start = fromDate ?? end.AddDays(-Math.Min(30, end.DayNumber));
+        if (start > end || end > today || page < 1 || pageSize is < 1 or > 200 || (long)(page - 1) * pageSize > int.MaxValue)
+            return BadRequest("Geçerli bir tarih aralığı ve sayfa numarası girin.");
+        var fromUtc = start.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var untilUtc = end.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await dbContext.CariAccounts.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, token);
+        if (account is null) return NotFound();
+        var history = dbContext.CariBalanceHistory.AsNoTracking()
+            .Where(row => row.TenantAccountId == account.TenantAccountId && row.CariAccountId == id);
+        var availableFrom = await history.MinAsync(row => (DateTime?)row.RecordedAtUtc, token);
+        var ordered = history.OrderByDescending(row => row.RecordedAtUtc).ThenByDescending(row => row.Id);
+        var opening = await ordered.Where(row => row.RecordedAtUtc < fromUtc).Select(row => (decimal?)row.Balance).FirstOrDefaultAsync(token);
+        var closing = await ordered.Where(row => row.RecordedAtUtc < untilUtc).Select(row => (decimal?)row.Balance).FirstOrDefaultAsync(token);
+        var rows = await ordered.Where(row => row.RecordedAtUtc >= fromUtc && row.RecordedAtUtc < untilUtc)
+            .Skip((page - 1) * pageSize).Take(pageSize + 1).ToListAsync(token);
+        var result = new CariBalanceHistoryOverview(id, start, end,
+            availableFrom.HasValue ? DateTime.SpecifyKind(availableFrom.Value, DateTimeKind.Utc) : null,
+            opening, closing, page, rows.Count > pageSize, rows.Take(pageSize).Select(row =>
+                new CariBalanceHistoryRow(row.Id, DateTime.SpecifyKind(row.RecordedAtUtc, DateTimeKind.Utc), row.PreviousBalance,
+                    row.Balance, row.PreviousBalance.HasValue ? row.Balance - row.PreviousBalance.Value : null)).ToList());
+        await transaction.CommitAsync(token);
+        return Ok(result);
+    }
+
     public sealed record BuyerOrderRow(Guid Id, string OrderNo, DateTime OrderDateUtc, OrderStatus Status, decimal Amount);
     public sealed record BuyerFinanceRow(Guid Id, DateTime MovementDateUtc, FinanceMovementType Type, decimal Amount,
         string? Description, string? ReferenceNo);

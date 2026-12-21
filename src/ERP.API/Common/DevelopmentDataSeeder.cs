@@ -27,7 +27,8 @@ public static class DevelopmentDataSeeder
             var passwordHasher = services.GetRequiredService<IPasswordHasher>();
             var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("DevelopmentDataSeeder");
 
-            await dbContext.Database.MigrateAsync(cancellationToken);
+            if (!dbContext.Database.IsSqlite())
+                await dbContext.Database.MigrateAsync(cancellationToken);
 
             await EnsureDefaultPlanSettingsAsync(dbContext, cancellationToken);
             await EnsureDefaultLandingContentAsync(dbContext, cancellationToken);

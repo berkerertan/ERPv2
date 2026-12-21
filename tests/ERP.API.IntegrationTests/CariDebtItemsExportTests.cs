@@ -2,6 +2,9 @@ using ClosedXML.Excel;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ERP.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
 
@@ -9,6 +12,20 @@ namespace ERP.API.IntegrationTests;
 
 public sealed class CariDebtItemsExportTests
 {
+    [Fact]
+    public async Task SqliteCariHistoryTracksCommittedBalanceChanges()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var accountId = await CreateBuyerAsync(client);
+        (await client.PostAsJsonAsync("/api/finance-movements", new { cariAccountId = accountId, type = 1, amount = 25m })).EnsureSuccessStatusCode();
+        using var history = JsonDocument.Parse(await client.GetStringAsync($"/api/cari-accounts/{accountId}/balance-history"));
+        Assert.Equal(-25m, history.RootElement.GetProperty("closingBalance").GetDecimal());
+        var entries = history.RootElement.GetProperty("entries").EnumerateArray().ToArray();
+        Assert.Equal(new[] { -25m, 0m }, entries.Select(row => row.GetProperty("balance").GetDecimal()));
+    }
+
     [Fact]
     public async Task LegacyRunningBalanceChangesPreserveOperationalCollections()
     {
@@ -70,6 +87,38 @@ public sealed class CariDebtItemsExportTests
         Assert.Equal(220m, await Balance());
         using var imported = JsonDocument.Parse(await client.GetStringAsync(items));
         Assert.Single(imported.RootElement.EnumerateArray());
+        var date = today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        using var history = JsonDocument.Parse(await client.GetStringAsync($"{path}/balance-history?fromDate={date}&toDate={date}"));
+        Assert.Equal(JsonValueKind.Null, history.RootElement.GetProperty("openingBalance").ValueKind);
+        Assert.Equal(220m, history.RootElement.GetProperty("closingBalance").GetDecimal());
+        var entries = history.RootElement.GetProperty("entries").EnumerateArray().ToArray();
+        Assert.Equal(new[] { 220m, 170m, -30m, 30m, 70m, 120m, 70m, 100m, 0m }, entries.Select(row => row.GetProperty("balance").GetDecimal()));
+        Assert.Equal(50m, entries[0].GetProperty("change").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, entries[^1].GetProperty("change").ValueKind);
+        using var paged = JsonDocument.Parse(await client.GetStringAsync($"{path}/balance-history?fromDate={date}&toDate={date}&pageSize=2&page=2"));
+        Assert.Equal(-30m, paged.RootElement.GetProperty("entries")[0].GetProperty("balance").GetDecimal());
+        Assert.True(paged.RootElement.GetProperty("hasMore").GetBoolean());
+        var yesterday = today.AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        using var before = JsonDocument.Parse(await client.GetStringAsync($"{path}/balance-history?fromDate={yesterday}&toDate={yesterday}"));
+        Assert.Equal(JsonValueKind.Null, before.RootElement.GetProperty("closingBalance").ValueKind);
+        Assert.Empty(before.RootElement.GetProperty("entries").EnumerateArray());
+        // Move two isolated test rows into the previous period to exercise the date boundaries.
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ErpDbContext>();
+            var firstEntry = entries[^1].GetProperty("id").GetInt64();
+            var secondEntry = entries[^2].GetProperty("id").GetInt64();
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE CariBalanceHistory SET RecordedAtUtc = {today.AddDays(-1)} WHERE CariAccountId = {id} AND Id IN ({firstEntry}, {secondEntry})");
+        }
+        using var period = JsonDocument.Parse(await client.GetStringAsync($"{path}/balance-history?fromDate={date}&toDate={date}"));
+        Assert.Equal(100m, period.RootElement.GetProperty("openingBalance").GetDecimal());
+        Assert.Equal(220m, period.RootElement.GetProperty("closingBalance").GetDecimal());
+        Assert.Equal(7, period.RootElement.GetProperty("entries").GetArrayLength());
+        using var past = JsonDocument.Parse(await client.GetStringAsync($"{path}/balance-history?fromDate={yesterday}&toDate={yesterday}"));
+        Assert.Equal(100m, past.RootElement.GetProperty("closingBalance").GetDecimal());
+        using var other = factory.CreateClient();
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.GetAsync(path + "/balance-history")).StatusCode);
     }
 
     [Fact]
