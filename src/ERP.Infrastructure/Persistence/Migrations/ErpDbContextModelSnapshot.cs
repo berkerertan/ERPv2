@@ -401,6 +401,18 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("TransactionDateUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<decimal?>("TreasuryExchangeRate")
+                        .HasPrecision(18, 8)
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<string>("TreasurySourceCurrency")
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)");
+
+                    b.Property<string>("TreasuryTargetCurrency")
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)");
+
                     b.Property<Guid?>("TreasuryTransferId")
                         .HasColumnType("uniqueidentifier");
 
@@ -781,6 +793,18 @@ namespace ERP.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime>("TransactionDateUtc")
                         .HasColumnType("datetime2");
+
+                    b.Property<decimal?>("TreasuryExchangeRate")
+                        .HasPrecision(18, 8)
+                        .HasColumnType("decimal(18,8)");
+
+                    b.Property<string>("TreasurySourceCurrency")
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)");
+
+                    b.Property<string>("TreasuryTargetCurrency")
+                        .HasMaxLength(5)
+                        .HasColumnType("nvarchar(5)");
 
                     b.Property<Guid?>("TreasuryTransferId")
                         .HasColumnType("uniqueidentifier");

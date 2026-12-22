@@ -9,6 +9,9 @@ public sealed class CashTransaction : TenantOwnedEntity
     public Guid? CariAccountId { get; set; }
     public Guid? FinanceMovementId { get; set; }
     public Guid? TreasuryTransferId { get; set; }
+    public decimal? TreasuryExchangeRate { get; set; }
+    public string? TreasurySourceCurrency { get; set; }
+    public string? TreasuryTargetCurrency { get; set; }
     public bool IsReconciliationLink { get; set; }
     public CashTransactionType Type { get; set; }
     public decimal Amount { get; set; }

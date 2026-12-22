@@ -341,6 +341,9 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasIndex(x => x.FinanceMovementId);
             builder.HasIndex(x => new { x.TenantAccountId, x.TreasuryTransferId });
             builder.Property(x => x.Amount).HasPrecision(18, 2);
+            builder.Property(x => x.TreasuryExchangeRate).HasPrecision(18, 8);
+            builder.Property(x => x.TreasurySourceCurrency).HasMaxLength(5);
+            builder.Property(x => x.TreasuryTargetCurrency).HasMaxLength(5);
             builder.Property(x => x.Description).HasMaxLength(300);
             builder.Property(x => x.ReferenceNo).HasMaxLength(50);
             builder.HasOne<CashAccount>()
@@ -379,6 +382,9 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasIndex(x => x.FinanceMovementId);
             builder.HasIndex(x => new { x.TenantAccountId, x.TreasuryTransferId });
             builder.Property(x => x.Amount).HasPrecision(18, 2);
+            builder.Property(x => x.TreasuryExchangeRate).HasPrecision(18, 8);
+            builder.Property(x => x.TreasurySourceCurrency).HasMaxLength(5);
+            builder.Property(x => x.TreasuryTargetCurrency).HasMaxLength(5);
             builder.Property(x => x.Description).HasMaxLength(300);
             builder.Property(x => x.ReferenceNo).HasMaxLength(50);
             builder.HasOne<BankAccount>()

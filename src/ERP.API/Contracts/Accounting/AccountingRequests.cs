@@ -1,4 +1,4 @@
-﻿using ERP.Domain.Enums;
+using ERP.Domain.Enums;
 
 namespace ERP.API.Contracts.Accounting;
 
@@ -85,4 +85,4 @@ public sealed class CreateCollectionPaymentRequest
 public sealed record CreateTreasuryTransferRequest(
     Guid TransferId, TreasuryChannel SourceChannel, Guid SourceAccountId,
     TreasuryChannel TargetChannel, Guid TargetAccountId, decimal Amount,
-    string? Description, DateTime? TransactionDateUtc);
+    string? Description, DateTime? TransactionDateUtc, decimal? ExchangeRate = null);

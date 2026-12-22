@@ -846,7 +846,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         var rows = await query
             .OrderByDescending(x => x.TransactionDateUtc)
-            .Select(x => new CashTransactionDto(x.Id, x.CashAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsReconciliationLink, x.TreasuryTransferId))
+            .Select(x => new CashTransactionDto(x.Id, x.CashAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsReconciliationLink, x.TreasuryTransferId, x.TreasuryExchangeRate, x.TreasurySourceCurrency, x.TreasuryTargetCurrency))
             .ToListAsync(cancellationToken);
 
         return Ok(rows);
@@ -1189,7 +1189,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         var rows = await query
             .OrderByDescending(x => x.TransactionDateUtc)
-            .Select(x => new BankTransactionDto(x.Id, x.BankAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsStatementMatch, x.TreasuryTransferId))
+            .Select(x => new BankTransactionDto(x.Id, x.BankAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsStatementMatch, x.TreasuryTransferId, x.TreasuryExchangeRate, x.TreasurySourceCurrency, x.TreasuryTargetCurrency))
             .ToListAsync(cancellationToken);
 
         return Ok(rows);
@@ -1418,8 +1418,21 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         }
 
         string Currency(TreasuryChannel channel, Guid id) => channel == TreasuryChannel.Cash ? cashAccounts[id].Currency : bankAccounts[id].Currency;
-        if (Currency(request.SourceChannel, request.SourceAccountId) != Currency(request.TargetChannel, request.TargetAccountId))
-            return BadRequest("Virman için hesapların para birimleri aynı olmalıdır.");
+        var sourceCurrency = Currency(request.SourceChannel, request.SourceAccountId);
+        var targetCurrency = Currency(request.TargetChannel, request.TargetAccountId);
+        var sameCurrency = sourceCurrency == targetCurrency;
+        if (sameCurrency && request.ExchangeRate.HasValue && request.ExchangeRate != 1m)
+            return BadRequest("Aynı para biriminde kur 1 olmalıdır.");
+        if (!sameCurrency && !request.ExchangeRate.HasValue)
+            return BadRequest("Farklı para birimleri için hedef para birimi cinsinden kur girin.");
+
+        var exchangeRate = request.ExchangeRate ?? 1m;
+        if (exchangeRate <= 0 || exchangeRate > 9999999999.99999999m || decimal.Round(exchangeRate, 8) != exchangeRate)
+            return BadRequest("Kur pozitif olmalı ve en fazla sekiz ondalık basamak içermelidir.");
+
+        var targetAmount = decimal.Round(request.Amount * exchangeRate, 2, MidpointRounding.AwayFromZero);
+        if (targetAmount <= 0 || targetAmount > 9999999999999999.99m)
+            return BadRequest("Hedef tutar geçerli bir para tutarı olmalıdır.");
 
         var oldCash = await dbContext.CashTransactions.IgnoreQueryFilters().Where(x => x.TenantAccountId == tenantId && x.TreasuryTransferId == request.TransferId).ToListAsync(cancellationToken);
         var oldBank = await dbContext.BankTransactions.IgnoreQueryFilters().Where(x => x.TenantAccountId == tenantId && x.TreasuryTransferId == request.TransferId).ToListAsync(cancellationToken);
@@ -1428,10 +1441,10 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             if (oldCash.Any(x => x.IsDeleted) || oldBank.Any(x => x.IsDeleted)) return Conflict("Virman iptal edilmiş.");
             var same = oldCash.Count + oldBank.Count == 2 && endpoints.All(endpoint =>
                 endpoint.Item1 == TreasuryChannel.Cash
-                    ? oldCash.Any(x => x.CashAccountId == endpoint.Item2 && x.Amount == request.Amount &&
+                    ? oldCash.Any(x => x.CashAccountId == endpoint.Item2 && x.Amount == (endpoint.Outgoing ? request.Amount : targetAmount) && (x.TreasuryExchangeRate ?? 1m) == exchangeRate &&
                         x.Type == (endpoint.Outgoing ? CashTransactionType.TransferOut : CashTransactionType.TransferIn) &&
                         x.Description == request.Description && (!request.TransactionDateUtc.HasValue || x.TransactionDateUtc == request.TransactionDateUtc))
-                    : oldBank.Any(x => x.BankAccountId == endpoint.Item2 && x.Amount == request.Amount &&
+                    : oldBank.Any(x => x.BankAccountId == endpoint.Item2 && x.Amount == (endpoint.Outgoing ? request.Amount : targetAmount) && (x.TreasuryExchangeRate ?? 1m) == exchangeRate &&
                         x.Type == (endpoint.Outgoing ? BankTransactionType.TransferOut : BankTransactionType.TransferIn) &&
                         x.Description == request.Description && (!request.TransactionDateUtc.HasValue || x.TransactionDateUtc == request.TransactionDateUtc)));
             return same ? Ok(request.TransferId) : Conflict("Virman numarası başka bir işlemin parçasıdır.");
@@ -1440,7 +1453,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         var date = request.TransactionDateUtc ?? DateTime.UtcNow;
         foreach (var (channel, id, outgoing) in endpoints)
         {
-            var effect = outgoing ? -request.Amount : request.Amount;
+            var amount = outgoing ? request.Amount : targetAmount;
+            var effect = outgoing ? -amount : amount;
             if (channel == TreasuryChannel.Cash)
             {
                 cashAccounts[id].Balance += effect;
@@ -1448,7 +1462,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
                 {
                     TenantAccountId = tenantId, TreasuryTransferId = request.TransferId, CashAccountId = id,
                     Type = outgoing ? CashTransactionType.TransferOut : CashTransactionType.TransferIn,
-                    Amount = request.Amount, TransactionDateUtc = date, Description = request.Description,
+                    Amount = amount, TransactionDateUtc = date, Description = request.Description,
+                    TreasuryExchangeRate = exchangeRate, TreasurySourceCurrency = sourceCurrency, TreasuryTargetCurrency = targetCurrency,
                     ReferenceNo = $"VIR-{request.TransferId:N}"
                 });
             }
@@ -1459,7 +1474,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
                 {
                     TenantAccountId = tenantId, TreasuryTransferId = request.TransferId, BankAccountId = id,
                     Type = outgoing ? BankTransactionType.TransferOut : BankTransactionType.TransferIn,
-                    Amount = request.Amount, TransactionDateUtc = date, Description = request.Description,
+                    Amount = amount, TransactionDateUtc = date, Description = request.Description,
+                    TreasuryExchangeRate = exchangeRate, TreasurySourceCurrency = sourceCurrency, TreasuryTargetCurrency = targetCurrency,
                     ReferenceNo = $"VIR-{request.TransferId:N}"
                 });
             }
@@ -1692,7 +1708,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             x.TransactionDateUtc,
             x.Description,
             x.ReferenceNo,
-            x.CreatedAtUtc, x.IsReconciliationLink, x.TreasuryTransferId);
+            x.CreatedAtUtc, x.IsReconciliationLink, x.TreasuryTransferId, x.TreasuryExchangeRate, x.TreasurySourceCurrency, x.TreasuryTargetCurrency);
 
     private static BankAccountDto MapBankAccount(BankAccount x)
         => new(x.Id, x.BankName, x.BranchName, x.Iban, x.Currency, x.Balance, x.CreatedAtUtc);
@@ -1708,7 +1724,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             x.TransactionDateUtc,
             x.Description,
             x.ReferenceNo,
-            x.CreatedAtUtc, x.IsStatementMatch, x.TreasuryTransferId);
+            x.CreatedAtUtc, x.IsStatementMatch, x.TreasuryTransferId, x.TreasuryExchangeRate, x.TreasurySourceCurrency, x.TreasuryTargetCurrency);
 
     private async Task<(bool IsValid, string? Error, decimal TotalDebit, decimal TotalCredit)> ValidateJournalLinesAsync(
         IReadOnlyList<UpsertJournalEntryLineRequest> lines,

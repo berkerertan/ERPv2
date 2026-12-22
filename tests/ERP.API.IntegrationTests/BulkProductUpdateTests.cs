@@ -529,6 +529,22 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(1000m, await Balance("cash", source));
         Assert.Equal(0m, await Balance("bank", target));
         Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, request)).StatusCode);
+        var fxTransfer = new { transferId = Guid.NewGuid(), sourceChannel = 1, sourceAccountId = source, targetChannel = 1, targetAccountId = foreign, amount = 100m, exchangeRate = 0.03125m, description = "Döviz transferi" };
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, fxTransfer with { exchangeRate = 0m })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, fxTransfer with { exchangeRate = 0.000000001m })).StatusCode);
+        (await client.PostAsJsonAsync(path, fxTransfer)).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync(path, fxTransfer)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, fxTransfer with { exchangeRate = 0.03126m })).StatusCode);
+        Assert.Equal(900m, await Balance("cash", source));
+        Assert.Equal(3.13m, await Balance("cash", foreign));
+        using var foreignRows = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/cash-transactions?cashAccountId={foreign}"));
+        var foreignRow = foreignRows.RootElement.EnumerateArray().Single();
+        Assert.Equal(0.03125m, foreignRow.GetProperty("treasuryExchangeRate").GetDecimal());
+        Assert.Equal("TRY", foreignRow.GetProperty("treasurySourceCurrency").GetString());
+        Assert.Equal("USD", foreignRow.GetProperty("treasuryTargetCurrency").GetString());
+        (await client.DeleteAsync($"{path}/{fxTransfer.transferId}")).EnsureSuccessStatusCode();
+        Assert.Equal(1000m, await Balance("cash", source));
+        Assert.Equal(0m, await Balance("cash", foreign));
     }
 
     [Fact]

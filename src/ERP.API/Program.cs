@@ -367,6 +367,31 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     """);
             }
 
+            var missingCashTransferRate = await dbContext.Database.SqlQueryRaw<int>(
+                """
+                SELECT COUNT(*) AS Value FROM sqlite_master
+                WHERE type = 'table' AND name = 'CashTransactions'
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('CashTransactions') WHERE name = 'TreasuryExchangeRate')
+                """).SingleAsync();
+            if (missingCashTransferRate > 0)
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE CashTransactions ADD COLUMN TreasuryExchangeRate TEXT NULL;
+                    ALTER TABLE CashTransactions ADD COLUMN TreasurySourceCurrency TEXT NULL;
+                    ALTER TABLE CashTransactions ADD COLUMN TreasuryTargetCurrency TEXT NULL;
+                    """);
+            var missingBankTransferRate = await dbContext.Database.SqlQueryRaw<int>(
+                """
+                SELECT COUNT(*) AS Value FROM sqlite_master
+                WHERE type = 'table' AND name = 'BankTransactions'
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('BankTransactions') WHERE name = 'TreasuryExchangeRate')
+                """).SingleAsync();
+            if (missingBankTransferRate > 0)
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE BankTransactions ADD COLUMN TreasuryExchangeRate TEXT NULL;
+                    ALTER TABLE BankTransactions ADD COLUMN TreasurySourceCurrency TEXT NULL;
+                    ALTER TABLE BankTransactions ADD COLUMN TreasuryTargetCurrency TEXT NULL;
+                    """);
+
             var missingCashMatch = await dbContext.Database.SqlQueryRaw<int>(
                 """
                 SELECT COUNT(*) AS Value FROM sqlite_master
