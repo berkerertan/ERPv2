@@ -24,6 +24,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
 
     public DbSet<ChartOfAccount> ChartOfAccounts => Set<ChartOfAccount>();
     public DbSet<JournalEntry> JournalEntries => Set<JournalEntry>();
+    public DbSet<ExchangeRate> ExchangeRates => Set<ExchangeRate>();
     public DbSet<AccountingMonthLock> AccountingMonthLocks => Set<AccountingMonthLock>();
     public DbSet<JournalEntryLine> JournalEntryLines => Set<JournalEntryLine>();
     public DbSet<CashAccount> CashAccounts => Set<CashAccount>();
@@ -296,6 +297,16 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
                 .HasForeignKey(x => x.JournalEntryId)
                 .OnDelete(DeleteBehavior.Cascade);
 
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<ExchangeRate>(builder =>
+        {
+            builder.ToTable("ExchangeRates");
+            builder.HasIndex(x => new { x.TenantAccountId, x.SourceCurrency, x.TargetCurrency, x.RateDate }).IsUnique();
+            builder.Property(x => x.SourceCurrency).HasMaxLength(3).IsRequired();
+            builder.Property(x => x.TargetCurrency).HasMaxLength(3).IsRequired();
+            builder.Property(x => x.Rate).HasPrecision(18, 8);
             ConfigureTenantEntity(builder);
         });
 

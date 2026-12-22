@@ -569,6 +569,13 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     """);
             }
             await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS ExchangeRates (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    RateDate TEXT NOT NULL, SourceCurrency TEXT NOT NULL, TargetCurrency TEXT NOT NULL, Rate TEXT NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_ExchangeRates_TenantAccountId_SourceCurrency_TargetCurrency_RateDate
+                    ON ExchangeRates(TenantAccountId, SourceCurrency, TargetCurrency, RateDate);
                 CREATE TABLE IF NOT EXISTS AccountingMonthLocks (
                     Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
                     Year INTEGER NOT NULL, Month INTEGER NOT NULL, IsClosed INTEGER NOT NULL,

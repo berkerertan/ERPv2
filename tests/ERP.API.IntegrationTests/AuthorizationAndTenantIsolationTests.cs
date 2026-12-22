@@ -108,6 +108,31 @@ public sealed class AuthorizationAndTenantIsolationTests
         Assert.Equal(HttpStatusCode.NotFound, bypassAttempt.StatusCode);
     }
 
+    [Fact]
+    public async Task DailyExchangeRatesAreValidatedAndIsolatedByTenant()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var first = factory.CreateClient();
+        using var second = factory.CreateClient();
+        const string path = "/api/accounting/exchange-rates";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await first.GetAsync(path)).StatusCode);
+        first.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(first, "demo", "Test123!"));
+        second.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(second, "demo.tier2", "Test123!"));
+        var rate = new { rateDate = "2026-12-20", sourceCurrency = "usd", targetCurrency = "try", rate = 35.12345678m };
+        Assert.Equal(HttpStatusCode.BadRequest, (await first.PutAsJsonAsync(path, rate with { rate = 0m })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await first.PutAsJsonAsync(path, rate with { targetCurrency = "USD" })).StatusCode);
+        (await first.PutAsJsonAsync(path, rate)).EnsureSuccessStatusCode();
+        (await first.PutAsJsonAsync(path, rate with { rate = 36.125m })).EnsureSuccessStatusCode();
+        using var own = JsonDocument.Parse(await first.GetStringAsync(path + "?from=2026-12-20&to=2026-12-20"));
+        var row = own.RootElement.EnumerateArray().Single();
+        Assert.Equal(36.125m, row.GetProperty("rate").GetDecimal());
+        Assert.Equal("USD", row.GetProperty("sourceCurrency").GetString());
+        using var other = JsonDocument.Parse(await second.GetStringAsync(path));
+        Assert.Empty(other.RootElement.EnumerateArray());
+        using var outOfDate = JsonDocument.Parse(await first.GetStringAsync(path + "?to=2026-12-19"));
+        Assert.Empty(outOfDate.RootElement.EnumerateArray());
+    }
+
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)
     {
         var response = await client.PostAsJsonAsync("/api/auth/login", new { userName, password });
