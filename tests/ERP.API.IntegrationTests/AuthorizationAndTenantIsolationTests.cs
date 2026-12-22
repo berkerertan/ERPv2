@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace ERP.API.IntegrationTests;
@@ -131,6 +133,44 @@ public sealed class AuthorizationAndTenantIsolationTests
         Assert.Empty(other.RootElement.EnumerateArray());
         using var outOfDate = JsonDocument.Parse(await first.GetStringAsync(path + "?to=2026-12-19"));
         Assert.Empty(outOfDate.RootElement.EnumerateArray());
+    }
+
+    [Fact]
+    public async Task OfficialExchangeRatesNormalizeUnitsAndVerifyBulletinDate()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var configured = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.AddHttpClient("TcmbExchangeRates")
+                .ConfigurePrimaryHttpMessageHandler(() => new ExchangeRateHandler())));
+        using var client = configured.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        const string path = "/api/accounting/exchange-rates/tcmb?date=";
+        using var document = JsonDocument.Parse(await client.GetStringAsync(path + "2024-12-16"));
+        var rate = document.RootElement.EnumerateArray().Single();
+        Assert.Equal("JPY", rate.GetProperty("currency").GetString());
+        Assert.Equal(0.225m, rate.GetProperty("buying").GetDecimal());
+        Assert.Equal(0.23m, rate.GetProperty("selling").GetDecimal());
+        Assert.Equal(HttpStatusCode.BadGateway, (await client.GetAsync(path + "2024-12-17")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(path + "2024-12-18")).StatusCode);
+    }
+
+    private sealed class ExchangeRateHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("18122024.xml"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            Assert.Equal("www.tcmb.gov.tr", request.RequestUri.Host);
+            Assert.StartsWith("/kurlar/202412/", request.RequestUri.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    <Tarih_Date Tarih="16.12.2024">
+                        <Currency CurrencyCode="JPY"><Unit>100</Unit><ForexBuying>22.5</ForexBuying><ForexSelling>23</ForexSelling></Currency>
+                    </Tarih_Date>
+                    """)
+            });
+        }
     }
 
     private static async Task<string> LoginAsync(HttpClient client, string userName, string password)

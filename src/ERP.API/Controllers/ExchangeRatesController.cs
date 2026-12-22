@@ -1,3 +1,7 @@
+using System.Globalization;
+using System.Net;
+using System.Xml;
+using System.Xml.Linq;
 using ERP.API.Common;
 using ERP.Application.Abstractions.Security;
 using ERP.Domain.Entities;
@@ -10,10 +14,66 @@ namespace ERP.API.Controllers;
 [ApiController]
 [Route("api/accounting/exchange-rates")]
 [RequirePolicy("TierUserOrAdmin")]
-public sealed class ExchangeRatesController(ErpDbContext dbContext, ICurrentTenantService currentTenant) : ControllerBase
+public sealed class ExchangeRatesController(ErpDbContext dbContext, ICurrentTenantService currentTenant, IHttpClientFactory httpClientFactory) : ControllerBase
 {
     public sealed record RateRequest(DateOnly RateDate, string SourceCurrency, string TargetCurrency, decimal Rate);
     public sealed record RateDto(DateOnly RateDate, string SourceCurrency, string TargetCurrency, decimal Rate);
+
+    public sealed record OfficialRateDto(string Currency, decimal Buying, decimal Selling);
+
+    [HttpGet("tcmb")]
+    public async Task<ActionResult<IReadOnlyList<OfficialRateDto>>> OfficialRates(DateOnly date, CancellationToken token)
+    {
+        if (currentTenant.TenantId is null) return Forbid();
+        if (date < new DateOnly(2005, 1, 1) || date > DateOnly.FromDateTime(DateTime.UtcNow.AddHours(3)))
+            return BadRequest("Geçerli bir kur tarihi seçiniz (2005 ve sonrası).");
+
+        try
+        {
+            using var client = httpClientFactory.CreateClient("TcmbExchangeRates");
+            var path = date.ToString("yyyyMM/ddMMyyyy", CultureInfo.InvariantCulture) + ".xml";
+            using var response = await client.GetAsync(path, token);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                return NotFound("Seçilen tarihte TCMB kur bülteni bulunamadı.");
+            if (!response.IsSuccessStatusCode)
+                return StatusCode(503, "TCMB kur bilgisine şu anda ulaşılamıyor.");
+
+            using var content = await response.Content.ReadAsStreamAsync(token);
+            using var reader = XmlReader.Create(content, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 256 * 1024,
+                Async = true
+            });
+            var document = await XDocument.LoadAsync(reader, LoadOptions.None, token);
+            var root = document.Root;
+            if (root?.Name.LocalName != "Tarih_Date" ||
+                !DateOnly.TryParseExact((string?)root.Attribute("Tarih"), "dd.MM.yyyy",
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out var actualDate) || actualDate != date)
+                return StatusCode(502, "TCMB kur bülteninin tarihi doğrulanamadı.");
+
+            var rates = new List<OfficialRateDto>();
+            foreach (var row in root.Elements("Currency"))
+            {
+                var currency = NormalizeCurrency((string?)row.Attribute("CurrencyCode"));
+                if (currency is null || currency == "TRY" ||
+                    !decimal.TryParse(row.Element("Unit")?.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var unit) || unit <= 0 ||
+                    !decimal.TryParse(row.Element("ForexBuying")?.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var buying) ||
+                    !decimal.TryParse(row.Element("ForexSelling")?.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var selling) ||
+                    buying <= 0 || selling <= 0) continue;
+                rates.Add(new OfficialRateDto(currency, buying / unit, selling / unit));
+            }
+            if (rates.Count == 0 || rates.Select(x => x.Currency).Distinct().Count() != rates.Count)
+                return StatusCode(502, "TCMB kur bülteni geçersiz.");
+            return Ok(rates);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or XmlException ||
+            exception is OperationCanceledException && !token.IsCancellationRequested)
+        {
+            return StatusCode(503, "TCMB kur bilgisi alınamadı. Tekrar deneyiniz.");
+        }
+    }
 
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<RateDto>>> List(
