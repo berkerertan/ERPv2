@@ -81,3 +81,8 @@ public sealed class CreateCollectionPaymentRequest
     public Guid TreasuryAccountId { get; init; }
     public DateTime? TransactionDateUtc { get; init; }
 }
+
+public sealed record CreateTreasuryTransferRequest(
+    Guid TransferId, TreasuryChannel SourceChannel, Guid SourceAccountId,
+    TreasuryChannel TargetChannel, Guid TargetAccountId, decimal Amount,
+    string? Description, DateTime? TransactionDateUtc);

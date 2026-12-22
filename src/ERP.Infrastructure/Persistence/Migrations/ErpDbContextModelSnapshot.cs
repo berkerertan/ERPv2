@@ -401,6 +401,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("TransactionDateUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<Guid?>("TreasuryTransferId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int>("Type")
                         .HasColumnType("int");
 
@@ -416,6 +419,8 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("FinanceMovementId");
 
                     b.HasIndex("TenantAccountId");
+
+                    b.HasIndex("TenantAccountId", "TreasuryTransferId");
 
                     b.HasIndex("TenantAccountId", "BankAccountId", "TransactionDateUtc");
 
@@ -777,6 +782,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("TransactionDateUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<Guid?>("TreasuryTransferId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int>("Type")
                         .HasColumnType("int");
 
@@ -792,6 +800,8 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("FinanceMovementId");
 
                     b.HasIndex("TenantAccountId");
+
+                    b.HasIndex("TenantAccountId", "TreasuryTransferId");
 
                     b.HasIndex("TenantAccountId", "CashAccountId", "TransactionDateUtc");
 

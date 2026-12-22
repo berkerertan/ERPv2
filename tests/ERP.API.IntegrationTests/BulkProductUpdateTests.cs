@@ -482,6 +482,56 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task TreasuryTransferPostsBothLegsOnceAndCancelsBoth()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        async Task<Guid> Create(string path, object body)
+        {
+            using var response = await client.PostAsJsonAsync(path, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+
+        var source = await Create("/api/accounting/cash-accounts", new { code = "VIR-SRC", name = "Kaynak", currency = "TRY" });
+        var target = await Create("/api/accounting/bank-accounts", new { bankName = "Virman", branchName = "Merkez", iban = "TR330006100519786457841326", currency = "TRY" });
+        var foreign = await Create("/api/accounting/cash-accounts", new { code = "VIR-USD", name = "USD", currency = "USD" });
+        var path = "/api/accounting/treasury-transfers";
+        await Create($"/api/accounting/cash-accounts/{source}/transactions", new { type = 1, amount = 1000 });
+        var request = new { transferId = Guid.NewGuid(), sourceChannel = 1, sourceAccountId = source, targetChannel = 2, targetAccountId = target, amount = 125m, description = "Virman" };
+        using var mismatch = await client.PostAsJsonAsync(path, request with { targetChannel = 1, targetAccountId = foreign });
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, mismatch.StatusCode);
+        (await client.PostAsJsonAsync(path, request)).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync(path, request)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, request with { amount = 200 })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync($"/api/accounting/cash-accounts/{source}/transactions", new { type = 3, amount = 100 })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"/api/accounting/cash-accounts/{source}", new { code = "VIR-SRC", name = "Kaynak", currency = "USD" })).StatusCode);
+
+        async Task<decimal> Balance(string accountType, Guid id)
+        {
+            using var data = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/{accountType}-accounts"));
+            return data.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == id).GetProperty("balance").GetDecimal();
+        }
+        Assert.Equal(875m, await Balance("cash", source));
+        Assert.Equal(125m, await Balance("bank", target));
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/accounting/bank-accounts/{target}")).StatusCode);
+        using var cashRows = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/cash-transactions?cashAccountId={source}"));
+        using var bankRows = JsonDocument.Parse(await client.GetStringAsync($"/api/accounting/bank-transactions?bankAccountId={target}"));
+        var cashRow = cashRows.RootElement.EnumerateArray().Single(x => x.GetProperty("type").GetInt32() == 4);
+        var bankRow = bankRows.RootElement.EnumerateArray().Single();
+        Assert.Equal(request.transferId, cashRow.GetProperty("treasuryTransferId").GetGuid());
+        Assert.Equal(request.transferId, bankRow.GetProperty("treasuryTransferId").GetGuid());
+        Assert.Equal(3, bankRow.GetProperty("type").GetInt32());
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/accounting/cash-transactions/{cashRow.GetProperty("id").GetGuid()}")).StatusCode);
+        (await client.DeleteAsync($"{path}/{request.transferId}")).EnsureSuccessStatusCode();
+        (await client.DeleteAsync($"{path}/{request.transferId}")).EnsureSuccessStatusCode();
+        Assert.Equal(1000m, await Balance("cash", source));
+        Assert.Equal(0m, await Balance("bank", target));
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, request)).StatusCode);
+    }
+
+    [Fact]
     public async Task CountRetryKeepsStockMovementsPostedAfterTheOriginalCount()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

@@ -760,7 +760,10 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> UpdateCashAccount(Guid id, [FromBody] UpsertCashAccountRequest request, CancellationToken cancellationToken)
     {
-        var row = await dbContext.CashAccounts.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var accountQuery = dbContext.CashAccounts.Where(x => x.Id == id);
+        await accountQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+        var row = await accountQuery.FirstOrDefaultAsync(cancellationToken);
         if (row is null)
         {
             return NotFound();
@@ -779,10 +782,15 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         row.Code = code;
         row.Name = request.Name.Trim();
-        row.Currency = NormalizeCurrency(request.Currency);
+        var currency = NormalizeCurrency(request.Currency);
+        if (currency != row.Currency && (row.Balance != 0 ||
+            await dbContext.CashTransactions.IgnoreQueryFilters().AnyAsync(x => x.CashAccountId == id && x.TenantAccountId == row.TenantAccountId, cancellationToken)))
+            return Conflict("Hareketi bulunan hesabın para birimi değiştirilemez.");
+        row.Currency = currency;
         row.UpdatedAtUtc = DateTime.UtcNow;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -790,20 +798,18 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteCashAccount(Guid id, CancellationToken cancellationToken)
     {
-        var hasMovements = await dbContext.CashTransactions.AnyAsync(x => x.CashAccountId == id, cancellationToken);
-        if (hasMovements)
-        {
-            return Conflict("Cash account has transactions and cannot be deleted.");
-        }
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var accountQuery = dbContext.CashAccounts.Where(x => x.Id == id);
+        await accountQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+        var row = await accountQuery.SingleOrDefaultAsync(cancellationToken);
+        if (row is null) return NotFound();
 
-        var row = await dbContext.CashAccounts.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (row is null)
-        {
-            return NotFound();
-        }
+        if (row.Balance != 0 || await dbContext.CashTransactions.AnyAsync(x => x.CashAccountId == id && x.TenantAccountId == row.TenantAccountId, cancellationToken))
+            return Conflict("Hareketi veya bakiyesi bulunan hesap silinemez.");
 
         row.MarkAsDeleted();
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -840,7 +846,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         var rows = await query
             .OrderByDescending(x => x.TransactionDateUtc)
-            .Select(x => new CashTransactionDto(x.Id, x.CashAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsReconciliationLink))
+            .Select(x => new CashTransactionDto(x.Id, x.CashAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsReconciliationLink, x.TreasuryTransferId))
             .ToListAsync(cancellationToken);
 
         return Ok(rows);
@@ -855,6 +861,9 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         {
             return BadRequest("Geçerli işlem türü ve iki ondalık basamaklı pozitif tutar girin.");
         }
+
+        if (request.Type is CashTransactionType.TransferIn or CashTransactionType.TransferOut)
+            return BadRequest("Virman için kaynak ve hedef hesap birlikte belirtilmelidir.");
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var accountQuery = dbContext.CashAccounts.Where(x => x.Id == cashAccountId);
@@ -927,6 +936,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         {
             return NotFound();
         }
+        if (tx.TreasuryTransferId.HasValue) return Conflict("Virman işlemi tek taraflı silinemez.");
         if (tx.IsReconciliationLink) return Conflict("Önce kasa eşleştirmesini kaldırın.");
         if (tx.FinanceMovementId.HasValue && await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == tx.FinanceMovementId, cancellationToken))
             return Conflict("Çek veya senet tahsilatına bağlı kasa işlemi silinemez.");
@@ -1092,7 +1102,10 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> UpdateBankAccount(Guid id, [FromBody] UpsertBankAccountRequest request, CancellationToken cancellationToken)
     {
-        var row = await dbContext.BankAccounts.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var accountQuery = dbContext.BankAccounts.Where(x => x.Id == id);
+        await accountQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+        var row = await accountQuery.FirstOrDefaultAsync(cancellationToken);
         if (row is null)
         {
             return NotFound();
@@ -1112,10 +1125,15 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         row.BankName = request.BankName.Trim();
         row.BranchName = request.BranchName.Trim();
         row.Iban = iban;
-        row.Currency = NormalizeCurrency(request.Currency);
+        var currency = NormalizeCurrency(request.Currency);
+        if (currency != row.Currency && (row.Balance != 0 ||
+            await dbContext.BankTransactions.IgnoreQueryFilters().AnyAsync(x => x.BankAccountId == id && x.TenantAccountId == row.TenantAccountId, cancellationToken)))
+            return Conflict("Hareketi bulunan hesabın para birimi değiştirilemez.");
+        row.Currency = currency;
         row.UpdatedAtUtc = DateTime.UtcNow;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -1123,20 +1141,18 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteBankAccount(Guid id, CancellationToken cancellationToken)
     {
-        var hasMovements = await dbContext.BankTransactions.AnyAsync(x => x.BankAccountId == id, cancellationToken);
-        if (hasMovements)
-        {
-            return Conflict("Bank account has transactions and cannot be deleted.");
-        }
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var accountQuery = dbContext.BankAccounts.Where(x => x.Id == id);
+        await accountQuery.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+        var row = await accountQuery.SingleOrDefaultAsync(cancellationToken);
+        if (row is null) return NotFound();
 
-        var row = await dbContext.BankAccounts.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (row is null)
-        {
-            return NotFound();
-        }
+        if (row.Balance != 0 || await dbContext.BankTransactions.AnyAsync(x => x.BankAccountId == id && x.TenantAccountId == row.TenantAccountId, cancellationToken))
+            return Conflict("Hareketi veya bakiyesi bulunan hesap silinemez.");
 
         row.MarkAsDeleted();
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -1173,7 +1189,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         var rows = await query
             .OrderByDescending(x => x.TransactionDateUtc)
-            .Select(x => new BankTransactionDto(x.Id, x.BankAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsStatementMatch))
+            .Select(x => new BankTransactionDto(x.Id, x.BankAccountId, x.CariAccountId, x.FinanceMovementId, x.Type, x.Amount, x.TransactionDateUtc, x.Description, x.ReferenceNo, x.CreatedAtUtc, x.IsStatementMatch, x.TreasuryTransferId))
             .ToListAsync(cancellationToken);
 
         return Ok(rows);
@@ -1188,6 +1204,9 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         {
             return BadRequest("Geçerli işlem türü ve iki ondalık basamaklı pozitif tutar girin.");
         }
+
+        if (request.Type is BankTransactionType.TransferIn or BankTransactionType.TransferOut)
+            return BadRequest("Virman için kaynak ve hedef hesap birlikte belirtilmelidir.");
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var accountQuery = dbContext.BankAccounts.Where(x => x.Id == bankAccountId);
@@ -1260,6 +1279,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         {
             return NotFound();
         }
+        if (tx.TreasuryTransferId.HasValue) return Conflict("Virman işlemi tek taraflı silinemez.");
         if (tx.IsStatementMatch) return Conflict("Önce banka eşleştirmesini kaldırın.");
         if (tx.FinanceMovementId.HasValue && await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == tx.FinanceMovementId, cancellationToken))
             return Conflict("Çek veya senet tahsilatına bağlı banka işlemi silinemez.");
@@ -1357,6 +1377,135 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         tx.IsStatementMatch = false;
         tx.UpdatedAtUtc = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
+        return NoContent();
+    }
+
+    [HttpPost("treasury-transfers")]
+    public async Task<ActionResult<Guid>> CreateTreasuryTransfer([FromBody] CreateTreasuryTransferRequest request, CancellationToken cancellationToken)
+    {
+        if (currentTenant.TenantId is not Guid tenantId) return Forbid();
+        if (request.TransferId == Guid.Empty || request.SourceAccountId == Guid.Empty || request.TargetAccountId == Guid.Empty ||
+            !Enum.IsDefined(request.SourceChannel) || !Enum.IsDefined(request.TargetChannel) ||
+            (request.SourceChannel == request.TargetChannel && request.SourceAccountId == request.TargetAccountId) ||
+            request.Amount <= 0 || request.Amount > 9999999999999999.99m || decimal.Round(request.Amount, 2) != request.Amount ||
+            request.Description?.Length > 300)
+            return BadRequest("Geçerli kaynak, hedef ve tutar girin.");
+
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+
+        var endpoints = new[] { (request.SourceChannel, request.SourceAccountId, Outgoing: true),
+            (request.TargetChannel, request.TargetAccountId, Outgoing: false) };
+        var cashAccounts = new Dictionary<Guid, CashAccount>();
+        var bankAccounts = new Dictionary<Guid, BankAccount>();
+        foreach (var (channel, id, _) in endpoints.OrderBy(x => x.Item1).ThenBy(x => x.Item2))
+        {
+            if (channel == TreasuryChannel.Cash)
+            {
+                var query = dbContext.CashAccounts.Where(x => x.Id == id && x.TenantAccountId == tenantId);
+                await query.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+                var account = await query.SingleOrDefaultAsync(cancellationToken);
+                if (account is null) return NotFound("Kasa hesabı bulunamadı.");
+                cashAccounts.Add(id, account);
+            }
+            else
+            {
+                var query = dbContext.BankAccounts.Where(x => x.Id == id && x.TenantAccountId == tenantId);
+                await query.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+                var account = await query.SingleOrDefaultAsync(cancellationToken);
+                if (account is null) return NotFound("Banka hesabı bulunamadı.");
+                bankAccounts.Add(id, account);
+            }
+        }
+
+        string Currency(TreasuryChannel channel, Guid id) => channel == TreasuryChannel.Cash ? cashAccounts[id].Currency : bankAccounts[id].Currency;
+        if (Currency(request.SourceChannel, request.SourceAccountId) != Currency(request.TargetChannel, request.TargetAccountId))
+            return BadRequest("Virman için hesapların para birimleri aynı olmalıdır.");
+
+        var oldCash = await dbContext.CashTransactions.IgnoreQueryFilters().Where(x => x.TenantAccountId == tenantId && x.TreasuryTransferId == request.TransferId).ToListAsync(cancellationToken);
+        var oldBank = await dbContext.BankTransactions.IgnoreQueryFilters().Where(x => x.TenantAccountId == tenantId && x.TreasuryTransferId == request.TransferId).ToListAsync(cancellationToken);
+        if (oldCash.Count + oldBank.Count > 0)
+        {
+            if (oldCash.Any(x => x.IsDeleted) || oldBank.Any(x => x.IsDeleted)) return Conflict("Virman iptal edilmiş.");
+            var same = oldCash.Count + oldBank.Count == 2 && endpoints.All(endpoint =>
+                endpoint.Item1 == TreasuryChannel.Cash
+                    ? oldCash.Any(x => x.CashAccountId == endpoint.Item2 && x.Amount == request.Amount &&
+                        x.Type == (endpoint.Outgoing ? CashTransactionType.TransferOut : CashTransactionType.TransferIn) &&
+                        x.Description == request.Description && (!request.TransactionDateUtc.HasValue || x.TransactionDateUtc == request.TransactionDateUtc))
+                    : oldBank.Any(x => x.BankAccountId == endpoint.Item2 && x.Amount == request.Amount &&
+                        x.Type == (endpoint.Outgoing ? BankTransactionType.TransferOut : BankTransactionType.TransferIn) &&
+                        x.Description == request.Description && (!request.TransactionDateUtc.HasValue || x.TransactionDateUtc == request.TransactionDateUtc)));
+            return same ? Ok(request.TransferId) : Conflict("Virman numarası başka bir işlemin parçasıdır.");
+        }
+
+        var date = request.TransactionDateUtc ?? DateTime.UtcNow;
+        foreach (var (channel, id, outgoing) in endpoints)
+        {
+            var effect = outgoing ? -request.Amount : request.Amount;
+            if (channel == TreasuryChannel.Cash)
+            {
+                cashAccounts[id].Balance += effect;
+                dbContext.CashTransactions.Add(new CashTransaction
+                {
+                    TenantAccountId = tenantId, TreasuryTransferId = request.TransferId, CashAccountId = id,
+                    Type = outgoing ? CashTransactionType.TransferOut : CashTransactionType.TransferIn,
+                    Amount = request.Amount, TransactionDateUtc = date, Description = request.Description,
+                    ReferenceNo = $"VIR-{request.TransferId:N}"
+                });
+            }
+            else
+            {
+                bankAccounts[id].Balance += effect;
+                dbContext.BankTransactions.Add(new BankTransaction
+                {
+                    TenantAccountId = tenantId, TreasuryTransferId = request.TransferId, BankAccountId = id,
+                    Type = outgoing ? BankTransactionType.TransferOut : BankTransactionType.TransferIn,
+                    Amount = request.Amount, TransactionDateUtc = date, Description = request.Description,
+                    ReferenceNo = $"VIR-{request.TransferId:N}"
+                });
+            }
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Ok(request.TransferId);
+    }
+
+    [HttpDelete("treasury-transfers/{id:guid}")]
+    public async Task<IActionResult> CancelTreasuryTransfer(Guid id, CancellationToken cancellationToken)
+    {
+        if (currentTenant.TenantId is not Guid tenantId) return Forbid();
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var cashRows = await dbContext.CashTransactions.Where(x => x.TenantAccountId == tenantId && x.TreasuryTransferId == id).ToListAsync(cancellationToken);
+        var bankRows = await dbContext.BankTransactions.Where(x => x.TenantAccountId == tenantId && x.TreasuryTransferId == id).ToListAsync(cancellationToken);
+        if (cashRows.Count + bankRows.Count == 0)
+        {
+            var cancelled = await dbContext.CashTransactions.IgnoreQueryFilters().AnyAsync(x => x.TenantAccountId == tenantId && x.TreasuryTransferId == id && x.IsDeleted, cancellationToken) ||
+                await dbContext.BankTransactions.IgnoreQueryFilters().AnyAsync(x => x.TenantAccountId == tenantId && x.TreasuryTransferId == id && x.IsDeleted, cancellationToken);
+            return cancelled ? NoContent() : NotFound();
+        }
+        if (cashRows.Count + bankRows.Count != 2) return Conflict("Virman kayıtları tutarsız.");
+
+        foreach (var row in cashRows.OrderBy(x => x.CashAccountId))
+        {
+            var query = dbContext.CashAccounts.Where(x => x.Id == row.CashAccountId && x.TenantAccountId == tenantId);
+            await query.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+            var account = await query.SingleOrDefaultAsync(cancellationToken);
+            if (account is null) return Conflict("Virman hesabı bulunamadı.");
+            account.Balance -= GetCashBalanceEffect(row.Type, row.Amount);
+            row.MarkAsDeleted();
+        }
+        foreach (var row in bankRows.OrderBy(x => x.BankAccountId))
+        {
+            var query = dbContext.BankAccounts.Where(x => x.Id == row.BankAccountId && x.TenantAccountId == tenantId);
+            await query.ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Balance, x => x.Balance), cancellationToken);
+            var account = await query.SingleOrDefaultAsync(cancellationToken);
+            if (account is null) return Conflict("Virman hesabı bulunamadı.");
+            account.Balance -= GetBankBalanceEffect(row.Type, row.Amount);
+            row.MarkAsDeleted();
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -1543,7 +1692,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             x.TransactionDateUtc,
             x.Description,
             x.ReferenceNo,
-            x.CreatedAtUtc, x.IsReconciliationLink);
+            x.CreatedAtUtc, x.IsReconciliationLink, x.TreasuryTransferId);
 
     private static BankAccountDto MapBankAccount(BankAccount x)
         => new(x.Id, x.BankName, x.BranchName, x.Iban, x.Currency, x.Balance, x.CreatedAtUtc);
@@ -1559,7 +1708,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             x.TransactionDateUtc,
             x.Description,
             x.ReferenceNo,
-            x.CreatedAtUtc);
+            x.CreatedAtUtc, x.IsStatementMatch, x.TreasuryTransferId);
 
     private async Task<(bool IsValid, string? Error, decimal TotalDebit, decimal TotalCredit)> ValidateJournalLinesAsync(
         IReadOnlyList<UpsertJournalEntryLineRequest> lines,

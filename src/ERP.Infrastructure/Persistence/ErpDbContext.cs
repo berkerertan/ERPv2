@@ -339,6 +339,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.ToTable("CashTransactions");
             builder.HasIndex(x => new { x.TenantAccountId, x.CashAccountId, x.TransactionDateUtc });
             builder.HasIndex(x => x.FinanceMovementId);
+            builder.HasIndex(x => new { x.TenantAccountId, x.TreasuryTransferId });
             builder.Property(x => x.Amount).HasPrecision(18, 2);
             builder.Property(x => x.Description).HasMaxLength(300);
             builder.Property(x => x.ReferenceNo).HasMaxLength(50);
@@ -376,6 +377,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.ToTable("BankTransactions");
             builder.HasIndex(x => new { x.TenantAccountId, x.BankAccountId, x.TransactionDateUtc });
             builder.HasIndex(x => x.FinanceMovementId);
+            builder.HasIndex(x => new { x.TenantAccountId, x.TreasuryTransferId });
             builder.Property(x => x.Amount).HasPrecision(18, 2);
             builder.Property(x => x.Description).HasMaxLength(300);
             builder.Property(x => x.ReferenceNo).HasMaxLength(50);

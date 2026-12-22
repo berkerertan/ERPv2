@@ -340,6 +340,33 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                         WHERE ReturnId IS NOT NULL AND IsDeleted = 0 AND Status <> 5;
                     """);
             }
+            var missingCashTransfer = await dbContext.Database.SqlQueryRaw<int>(
+                """
+                SELECT COUNT(*) AS Value FROM sqlite_master
+                WHERE type = 'table' AND name = 'CashTransactions'
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('CashTransactions') WHERE name = 'TreasuryTransferId')
+                """).SingleAsync();
+            if (missingCashTransfer > 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE CashTransactions ADD COLUMN TreasuryTransferId TEXT NULL;
+                    CREATE INDEX IF NOT EXISTS IX_CashTransactions_TenantAccountId_TreasuryTransferId ON CashTransactions(TenantAccountId, TreasuryTransferId);
+                    """);
+            }
+            var missingBankTransfer = await dbContext.Database.SqlQueryRaw<int>(
+                """
+                SELECT COUNT(*) AS Value FROM sqlite_master
+                WHERE type = 'table' AND name = 'BankTransactions'
+                  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('BankTransactions') WHERE name = 'TreasuryTransferId')
+                """).SingleAsync();
+            if (missingBankTransfer > 0)
+            {
+                await dbContext.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE BankTransactions ADD COLUMN TreasuryTransferId TEXT NULL;
+                    CREATE INDEX IF NOT EXISTS IX_BankTransactions_TenantAccountId_TreasuryTransferId ON BankTransactions(TenantAccountId, TreasuryTransferId);
+                    """);
+            }
+
             var missingCashMatch = await dbContext.Database.SqlQueryRaw<int>(
                 """
                 SELECT COUNT(*) AS Value FROM sqlite_master

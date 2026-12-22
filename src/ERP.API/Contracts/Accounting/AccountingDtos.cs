@@ -48,7 +48,7 @@ public sealed record CashTransactionDto(
     DateTime TransactionDateUtc,
     string? Description,
     string? ReferenceNo,
-    DateTime CreatedAtUtc, bool IsReconciliationLink = false);
+    DateTime CreatedAtUtc, bool IsReconciliationLink = false, Guid? TreasuryTransferId = null);
 
 public sealed record BankAccountDto(
     Guid Id,
@@ -70,7 +70,7 @@ public sealed record BankTransactionDto(
     string? Description,
     string? ReferenceNo,
     DateTime CreatedAtUtc,
-    bool IsStatementMatch = false);
+    bool IsStatementMatch = false, Guid? TreasuryTransferId = null);
 
 public sealed record CollectionPaymentResultDto(
     Guid FinanceMovementId,
