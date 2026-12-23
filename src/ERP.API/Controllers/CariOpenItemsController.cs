@@ -165,7 +165,61 @@ public sealed class CariOpenItemsController(ErpDbContext db) : ControllerBase
         if (!await db.CariOpenItems.AnyAsync(x => x.Id == itemId && x.CariAccountId == cariId, token)) return NotFound();
         return Ok(await db.CariOpenItemSettlements.AsNoTracking().Where(x => x.OpenItemId == itemId)
             .OrderBy(x => x.CreatedAtUtc).Select(x => new { x.Id, x.FinanceMovementId, x.Amount,
-                x.BookedTryAmount, x.SettlementTryAmount, ExchangeDifference = x.SettlementTryAmount - x.BookedTryAmount }).ToListAsync(token));
+                x.BookedTryAmount, x.SettlementTryAmount, x.JournalEntryId, ExchangeDifference = x.SettlementTryAmount - x.BookedTryAmount }).ToListAsync(token));
+    }
+
+    public sealed record JournalRequest(Guid CariAccountLedgerId, Guid DifferenceLedgerId, DateOnly EntryDate);
+
+    [HttpPost("{itemId:guid}/settlements/{settlementId:guid}/journal")]
+    public async Task<IActionResult> CreateJournal(Guid cariId, Guid itemId, Guid settlementId, JournalRequest request, CancellationToken token)
+    {
+        if (request.EntryDate == default || request.CariAccountLedgerId == request.DifferenceLedgerId)
+            return BadRequest("Fiş tarihi ve farklı iki muhasebe hesabı seçiniz.");
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await LockAccount(cariId, token);
+        if (account is null) return NotFound();
+        var item = await db.CariOpenItems.SingleOrDefaultAsync(x => x.Id == itemId && x.CariAccountId == cariId, token);
+        if (item is null) return NotFound();
+        var settlement = await db.CariOpenItemSettlements.SingleOrDefaultAsync(x => x.OpenItemId == item.Id && x.Id == settlementId, token);
+        if (settlement is null) return NotFound();
+        if (settlement.JournalEntryId.HasValue) return Ok(settlement.JournalEntryId.Value);
+        var difference = Sign(item.SettlementType) * (settlement.SettlementTryAmount - settlement.BookedTryAmount);
+        if (difference == 0) return Conflict("Bu kapatmada kur farkı yok.");
+        if (request.EntryDate < DateOnly.FromDateTime(settlement.CreatedAtUtc))
+            return BadRequest("Fiş tarihi kapatma tarihinden önce olamaz.");
+        if (await db.AccountingMonthLocks.AnyAsync(x => x.TenantAccountId == item.TenantAccountId &&
+            x.Year == request.EntryDate.Year && x.Month == request.EntryDate.Month && x.IsClosed, token))
+            return Conflict("Muhasebe dönemi kapalı.");
+        var ids = new[] { request.CariAccountLedgerId, request.DifferenceLedgerId };
+        var ledgers = await db.ChartOfAccounts.Where(x => ids.Contains(x.Id) && x.TenantAccountId == item.TenantAccountId && x.IsActive)
+            .ToDictionaryAsync(x => x.Id, token);
+        if (ledgers.Count != 2) return BadRequest("Aktif muhasebe hesapları seçiniz.");
+        var cariType = item.SettlementType == FinanceMovementType.Collection ? AccountType.Asset : AccountType.Liability;
+        if (ledgers[request.CariAccountLedgerId].Type != cariType ||
+            ledgers[request.DifferenceLedgerId].Type != (difference > 0 ? AccountType.Revenue : AccountType.Expense))
+            return BadRequest("Cari hesap ve kur farkı hesabının türleri işlem yönüyle uyumlu olmalıdır.");
+        var amount = Math.Abs(difference);
+        var entry = new JournalEntry
+        {
+            TenantAccountId = item.TenantAccountId,
+            VoucherNo = "KF-" + Guid.NewGuid().ToString("N")[..24],
+            EntryDateUtc = request.EntryDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+            Description = "Kur farkı: " + item.DocumentNo,
+            Status = JournalEntryStatus.Draft,
+            Lines = [
+                new JournalEntryLine { TenantAccountId = item.TenantAccountId, ChartOfAccountId = request.CariAccountLedgerId,
+                    Debit = difference > 0 ? amount : 0, Credit = difference < 0 ? amount : 0 },
+                new JournalEntryLine { TenantAccountId = item.TenantAccountId, ChartOfAccountId = request.DifferenceLedgerId,
+                    Debit = difference < 0 ? amount : 0, Credit = difference > 0 ? amount : 0 }
+            ]
+        };
+        if (await db.JournalEntries.AnyAsync(x => x.VoucherNo == entry.VoucherNo, token))
+            return Conflict("Fiş numarası zaten kullanılıyor.");
+        settlement.JournalEntryId = entry.Id;
+        db.JournalEntries.Add(entry);
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Ok(entry.Id);
     }
 
     [HttpDelete("{itemId:guid}/settlements/{settlementId:guid}")]
@@ -178,6 +232,8 @@ public sealed class CariOpenItemsController(ErpDbContext db) : ControllerBase
         if (item is null) return NotFound();
         var settlement = await db.CariOpenItemSettlements.SingleOrDefaultAsync(x => x.Id == settlementId && x.OpenItemId == itemId, token);
         if (settlement is null) return NoContent();
+        if (settlement.JournalEntryId.HasValue && await db.JournalEntries.AnyAsync(x => x.Id == settlement.JournalEntryId && x.Status != JournalEntryStatus.Reversed, token))
+            return Conflict("Önce kur farkı muhasebe fişini silin veya ters fiş oluşturun.");
         item.SettledAmount -= settlement.Amount;
         account.CurrentBalance -= Sign(item.SettlementType) * (settlement.SettlementTryAmount - settlement.BookedTryAmount);
         settlement.MarkAsDeleted();

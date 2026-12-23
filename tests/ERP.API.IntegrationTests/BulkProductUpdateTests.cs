@@ -616,6 +616,49 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(300m, result.RootElement.GetProperty("totalDifference").GetDecimal());
     }
 
+    [Theory]
+    [InlineData(1, 1, 4)]
+    [InlineData(2, 2, 5)]
+    public async Task SettlementJournalIsBalancedAndReversalAllowsUndo(int direction, int cariLedgerType, int differenceLedgerType)
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        async Task<Guid> Create(string path, object body)
+        {
+            using var response = await client.PostAsJsonAsync(path, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var cari = await Create("/api/cari-accounts", new { code = "FX-JRN", name = "Kur farkı", type = direction });
+        var path = $"/api/cari-accounts/{cari}/open-items";
+        var item = await Create(path, new { settlementType = direction, documentNo = "JRN-1", documentDate = "2024-12-01", dueDate = "2024-12-31", currency = "USD", amount = 100m, exchangeRate = 30m });
+        var finance = await Create("/api/finance-movements", new { cariAccountId = cari, type = direction, amount = 100m, currency = "USD", exchangeRate = 32m });
+        using var allocation = await client.PostAsJsonAsync($"{path}/{item}/settlements", new { financeMovementId = finance, amount = 100m });
+        allocation.EnsureSuccessStatusCode();
+        using var body = JsonDocument.Parse(await allocation.Content.ReadAsStringAsync());
+        var settlement = body.RootElement.GetProperty("id").GetGuid();
+        var cariLedger = await Create("/api/accounting/chart-of-accounts", new { code = "FX-CARI", name = "Cari", type = cariLedgerType });
+        var differenceLedger = await Create("/api/accounting/chart-of-accounts", new { code = "FX-DIFF", name = "Kur farkı", type = differenceLedgerType });
+        var settlementPath = $"{path}/{item}/settlements/{settlement}";
+        var journalRequest = new { cariAccountLedgerId = cariLedger, differenceLedgerId = differenceLedger, entryDate = DateTime.UtcNow.ToString("yyyy-MM-dd") };
+        using var created = await client.PostAsJsonAsync(settlementPath + "/journal", journalRequest);
+        created.EnsureSuccessStatusCode();
+        var journal = await DeserializeGuidAsync(created);
+        using var retry = await client.PostAsJsonAsync(settlementPath + "/journal", journalRequest);
+        retry.EnsureSuccessStatusCode();
+        Assert.Equal(journal, await DeserializeGuidAsync(retry));
+        var journalPath = "/api/accounting/journal-entries/" + journal;
+        using var entry = JsonDocument.Parse(await client.GetStringAsync(journalPath));
+        var lines = entry.RootElement.GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(200m, lines.Sum(x => x.GetProperty("debit").GetDecimal()));
+        Assert.Equal(200m, lines.Sum(x => x.GetProperty("credit").GetDecimal()));
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync(settlementPath)).StatusCode);
+        (await client.PostAsync(journalPath + "/post", null)).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync(journalPath + "/reverse", new { })).EnsureSuccessStatusCode();
+        (await client.DeleteAsync(settlementPath)).EnsureSuccessStatusCode();
+    }
+
     [Fact]
     public async Task BankStatementMatchIsUniqueAndCanBeUndone()
     {

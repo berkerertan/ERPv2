@@ -506,6 +506,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         }
         if (await dbContext.Set<FixedAssetDepreciation>().AnyAsync(p => p.JournalEntryId == id, cancellationToken))
             return Conflict("Amortisman fişinin hesaplarını değiştirmek için taslağı silip yeniden oluşturun.");
+        if (await dbContext.CariOpenItemSettlements.AnyAsync(x => x.JournalEntryId == id, cancellationToken))
+            return Conflict("Kur farkı fişini değiştirmek için taslağı silip yeniden oluşturun.");
         if (await dbContext.Invoices.AnyAsync(invoice => invoice.PurchaseJournalEntryId == id, cancellationToken))
             return Conflict("Alış faturası fişinin hesaplarını değiştirmek için taslağı silip yeniden oluşturun.");
 
@@ -668,6 +670,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
 
         var depreciation = await dbContext.Set<FixedAssetDepreciation>().SingleOrDefaultAsync(p => p.JournalEntryId == id, cancellationToken);
         if (depreciation is not null) depreciation.JournalEntryId = null;
+        var settlement = await dbContext.CariOpenItemSettlements.SingleOrDefaultAsync(x => x.JournalEntryId == id, cancellationToken);
+        if (settlement is not null) settlement.JournalEntryId = null;
         var invoice = await dbContext.Invoices.SingleOrDefaultAsync(x => x.PurchaseJournalEntryId == id, cancellationToken);
         if (invoice is not null) invoice.PurchaseJournalEntryId = null;
         entry.MarkAsDeleted();

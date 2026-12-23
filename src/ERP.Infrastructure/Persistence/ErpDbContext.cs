@@ -470,6 +470,8 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<CariOpenItemSettlement>(builder =>
         {
             builder.ToTable("CariOpenItemSettlements");
+            builder.HasIndex(x => x.JournalEntryId).IsUnique().HasFilter("[JournalEntryId] IS NOT NULL");
+            builder.HasOne<JournalEntry>().WithMany().HasForeignKey(x => x.JournalEntryId).OnDelete(DeleteBehavior.Restrict);
             builder.Property(x => x.Amount).HasPrecision(18, 2);
             builder.Property(x => x.BookedTryAmount).HasPrecision(18, 2);
             builder.Property(x => x.SettlementTryAmount).HasPrecision(18, 2);

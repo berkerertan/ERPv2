@@ -801,6 +801,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasColumnType("bit")
                         .HasDefaultValue(false);
 
+                    b.Property<Guid?>("JournalEntryId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("OpenItemId")
                         .HasColumnType("uniqueidentifier");
 
@@ -817,6 +820,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("FinanceMovementId");
+
+                    b.HasIndex("JournalEntryId")
+                        .IsUnique()
+                        .HasFilter("[JournalEntryId] IS NOT NULL");
 
                     b.HasIndex("OpenItemId");
 
@@ -4673,6 +4680,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasForeignKey("FinanceMovementId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("ERP.Domain.Entities.JournalEntry", null)
+                        .WithMany()
+                        .HasForeignKey("JournalEntryId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("ERP.Domain.Entities.CariOpenItem", null)
                         .WithMany()
