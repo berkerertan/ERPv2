@@ -1,4 +1,4 @@
-﻿using ERP.Domain.Enums;
+using ERP.Domain.Enums;
 
 namespace ERP.API.Contracts.Invoices;
 
@@ -29,4 +29,4 @@ public sealed record InvoiceDto(
     Guid? WaybillId = null,
     Guid? ReturnId = null,
     Guid? PurchaseReceiptId = null,
-    bool PurchasePayableReconciled = false);
+    bool PurchasePayableReconciled = false, decimal? ExchangeRate = null);

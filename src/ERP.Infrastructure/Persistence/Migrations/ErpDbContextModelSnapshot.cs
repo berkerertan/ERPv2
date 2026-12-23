@@ -729,6 +729,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 8)
                         .HasColumnType("decimal(18,8)");
 
+                    b.Property<Guid?>("InvoiceId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<bool>("IsDeleted")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bit")
@@ -758,6 +761,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CariAccountId");
+
+                    b.HasIndex("InvoiceId")
+                        .IsUnique()
+                        .HasFilter("[InvoiceId] IS NOT NULL AND [IsDeleted] = 0");
 
                     b.HasIndex("TenantAccountId");
 
@@ -1813,6 +1820,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<string>("Ettn")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<decimal?>("ExchangeRate")
+                        .HasPrecision(18, 8)
+                        .HasColumnType("decimal(18,8)");
 
                     b.Property<string>("GibResponseCode")
                         .HasMaxLength(50)
@@ -4642,6 +4653,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasForeignKey("CariAccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("ERP.Domain.Entities.Invoice", null)
+                        .WithMany()
+                        .HasForeignKey("InvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("ERP.Domain.Entities.TenantAccount", null)
                         .WithMany()

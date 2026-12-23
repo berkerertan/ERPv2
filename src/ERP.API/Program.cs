@@ -616,6 +616,18 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
             })
                 if (!financeColumns.Contains(column))
                     await dbContext.Database.ExecuteSqlRawAsync(sql);
+            var invoiceRateColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('Invoices') WHERE name = 'ExchangeRate'").SingleAsync();
+            if (invoiceRateColumn == 0)
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE Invoices ADD COLUMN ExchangeRate TEXT NULL");
+            var openItemInvoiceColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('CariOpenItems') WHERE name = 'InvoiceId'").SingleAsync();
+            if (openItemInvoiceColumn == 0)
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE CariOpenItems ADD COLUMN InvoiceId TEXT NULL REFERENCES Invoices(Id)");
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_CariOpenItems_InvoiceId ON CariOpenItems(InvoiceId)
+                    WHERE InvoiceId IS NOT NULL AND IsDeleted = 0
+                """);
             var payableColumn = await dbContext.Database.SqlQueryRaw<int>(
                 "SELECT COUNT(*) AS Value FROM pragma_table_info('Invoices') WHERE name = 'PurchasePayableReconciled'").SingleAsync();
             if (payableColumn == 0)

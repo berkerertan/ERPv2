@@ -1,4 +1,5 @@
 using ERP.API.Common;
+using ERP.Application.Features.FinanceMovements;
 using ERP.API.Contracts.Invoices;
 using ERP.Application.Abstractions.Auditing;
 using ERP.Domain.Entities;
@@ -199,6 +200,7 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             IssueDateUtc = request.IssueDate,
             DueDateUtc = request.DueDate,
             Currency = string.IsNullOrWhiteSpace(request.Currency) ? "TRY" : request.Currency.Trim().ToUpperInvariant(),
+            ExchangeRate = request.ExchangeRate,
             Notes = request.Notes
         };
 
@@ -286,6 +288,7 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             IssueDateUtc = request.IssueDate ?? DateTime.UtcNow,
             DueDateUtc = request.DueDate,
             Currency = string.IsNullOrWhiteSpace(request.Currency) ? "TRY" : request.Currency.Trim().ToUpperInvariant(),
+            ExchangeRate = request.ExchangeRate,
             Notes = request.Notes
         };
 
@@ -426,6 +429,7 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             IssueDateUtc = request.IssueDate ?? DateTime.UtcNow,
             DueDateUtc = request.DueDate,
             Currency = string.IsNullOrWhiteSpace(request.Currency) ? "TRY" : request.Currency.Trim().ToUpperInvariant(),
+            ExchangeRate = request.ExchangeRate,
             Notes = request.Notes
         };
 
@@ -537,6 +541,7 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
         invoice.IssueDateUtc = request.IssueDate;
         invoice.DueDateUtc = request.DueDate;
         invoice.Currency = string.IsNullOrWhiteSpace(request.Currency) ? "TRY" : request.Currency.Trim().ToUpperInvariant();
+        invoice.ExchangeRate = request.ExchangeRate;
         invoice.Notes = request.Notes;
         invoice.UpdatedAtUtc = DateTime.UtcNow;
 
@@ -627,9 +632,41 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
                 existing.InvoiceNumber.Trim().ToUpper() == matchingNumber, token))
                 return Conflict("Bu tedarikçinin aynı numaralı alış faturası daha önce kesinleştirilmiş.");
 
+            decimal foreignBalanceDelta = 0m;
+            if (!string.Equals(invoice.Currency, "TRY", StringComparison.OrdinalIgnoreCase))
+            {
+                if (invoice.PurchaseOrderId.HasValue)
+                    return Conflict("Dövizli sipariş fiyatı ve cari borç uzlaştırması tamamlanmadan bu fatura kesinleştirilemez.");
+                if (invoice.GrandTotal <= 0 || invoice.GrandTotal >= 10_000_000_000_000_000m)
+                    return BadRequest("Geçerli fatura toplamı girin.");
+                var converted = FinanceMovementCurrency.Convert(invoice.GrandTotal, invoice.Currency, invoice.ExchangeRate);
+                await dbContext.CariAccounts.Where(x => x.Id == invoice.CariAccountId && x.TenantAccountId == invoice.TenantAccountId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.CurrentBalance, x => x.CurrentBalance), token);
+                var account = await dbContext.CariAccounts.SingleOrDefaultAsync(x => x.Id == invoice.CariAccountId &&
+                    x.TenantAccountId == invoice.TenantAccountId, token);
+                if (account is null || account.Type == CariType.BuyerBch)
+                    return Conflict("Alış faturası tedarikçi cari hesabına bağlı olmalıdır.");
+                var issueDate = DateOnly.FromDateTime(invoice.IssueDateUtc);
+                var dueDate = DateOnly.FromDateTime(invoice.DueDateUtc ?? invoice.IssueDateUtc);
+                if (dueDate < issueDate) return BadRequest("Vade tarihi fatura tarihinden önce olamaz.");
+                if (invoice.InvoiceNumber.Length > 100) return BadRequest("Fatura numarası en fazla 100 karakter olabilir.");
+                if (await dbContext.CariOpenItems.AnyAsync(x => x.CariAccountId == account.Id &&
+                    x.SettlementType == FinanceMovementType.Payment && x.DocumentNo == invoice.InvoiceNumber, token))
+                    return Conflict("Bu fatura numarasıyla açık cari kalem mevcut.");
+                dbContext.CariOpenItems.Add(new CariOpenItem
+                {
+                    TenantAccountId = invoice.TenantAccountId, CariAccountId = account.Id, InvoiceId = invoice.Id,
+                    SettlementType = FinanceMovementType.Payment, DocumentNo = invoice.InvoiceNumber,
+                    DocumentDate = issueDate, DueDate = dueDate, Currency = converted.Currency,
+                    OriginalAmount = invoice.GrandTotal, ExchangeRate = converted.Rate!.Value, TryAmount = converted.Amount
+                });
+                account.CurrentBalance -= converted.Amount;
+                foreignBalanceDelta = -converted.Amount;
+            }
+
             invoice.Status = InvoiceStatus.Approved;
             invoice.UpdatedAtUtc = DateTime.UtcNow;
-            var balanceDelta = 0m;
+            var balanceDelta = foreignBalanceDelta;
             if (IsLinkedTryPurchase(invoice))
             {
                 invoice.PurchasePayableReconciled = true;
@@ -674,9 +711,24 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             if (invoice.Status != InvoiceStatus.Approved || lastAction != "REGISTER")
                 return Conflict("Yalnız ERP içinde kesinleştirilen alış faturaları taslağa dönebilir.");
 
+            var openItem = await dbContext.CariOpenItems.SingleOrDefaultAsync(x => x.InvoiceId == invoice.Id &&
+                x.TenantAccountId == invoice.TenantAccountId, token);
+            if (openItem is not null)
+            {
+                await dbContext.CariAccounts.Where(x => x.Id == invoice.CariAccountId && x.TenantAccountId == invoice.TenantAccountId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.CurrentBalance, x => x.CurrentBalance), token);
+                if (openItem.SettledAmount != 0 || await dbContext.CariOpenItemSettlements.AnyAsync(x => x.OpenItemId == openItem.Id, token))
+                    return Conflict("Önce fatura açık kalem kapatmalarını geri alın.");
+                var account = await dbContext.CariAccounts.SingleOrDefaultAsync(x => x.Id == invoice.CariAccountId &&
+                    x.TenantAccountId == invoice.TenantAccountId, token);
+                if (account is null) return Conflict("Cari hesap bulunamadı.");
+                account.CurrentBalance += openItem.TryAmount;
+                openItem.MarkAsDeleted();
+            }
+
             invoice.Status = InvoiceStatus.Draft;
             invoice.UpdatedAtUtc = DateTime.UtcNow;
-            var balanceDelta = 0m;
+            var balanceDelta = openItem?.TryAmount ?? 0m;
             if (invoice.PurchasePayableReconciled)
             {
                 invoice.PurchasePayableReconciled = false;
@@ -1166,7 +1218,7 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             invoice.WaybillId,
             invoice.ReturnId,
             invoice.PurchaseReceiptId,
-            invoice.PurchasePayableReconciled);
+            invoice.PurchasePayableReconciled, invoice.ExchangeRate);
     private static InvoiceItemDto MapItem(InvoiceItem item)
         => new(
             item.Id,

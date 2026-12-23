@@ -1,4 +1,4 @@
-﻿using ERP.Domain.Enums;
+using ERP.Domain.Enums;
 
 namespace ERP.API.Contracts.Invoices;
 
@@ -13,6 +13,7 @@ public sealed class CreateInvoiceFromOrderRequest
     public DateTime? IssueDate { get; init; }
     public DateTime? DueDate { get; init; }
     public string Currency { get; init; } = "TRY";
+    public decimal? ExchangeRate { get; init; }
     public string? Notes { get; init; }
     public IReadOnlyList<SupplierInvoiceLineRequest>? SupplierLines { get; init; }
     public SupplierInvoiceTotals? SupplierTotals { get; init; }

@@ -546,6 +546,46 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(0m, final.RootElement.GetProperty("currentBalance").GetDecimal());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForeignPurchaseInvoiceCreatesAndReversesOpenItem(bool useSqlite)
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: useSqlite);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        using var cari = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "FX-SUP", name = "Döviz tedarikçi", type = 2 });
+        cari.EnsureSuccessStatusCode();
+        var supplier = await DeserializeGuidAsync(cari);
+        var product = await CreateProductAsync(client, "FX-INV", "Döviz ürünü");
+        var invoiceRequest = new { invoiceNumber = "FX-001", invoiceType = 1, invoiceCategory = 3, cariAccountId = supplier,
+            issueDate = "2026-12-01T00:00:00Z", dueDate = "2026-12-31T00:00:00Z", currency = "USD", exchangeRate = 32m,
+            items = new[] { new { productId = product, quantity = 1, unitPrice = 100m, taxRate = 0m, discountRate = 0m } } };
+        using var create = await client.PostAsJsonAsync("/api/invoices", invoiceRequest);
+        create.EnsureSuccessStatusCode();
+        using var invoice = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
+        var id = invoice.RootElement.GetProperty("id").GetGuid();
+        var path = "/api/invoices/" + id;
+        (await client.PostAsync(path + "/record-purchase", null)).EnsureSuccessStatusCode();
+        (await client.PostAsync(path + "/record-purchase", null)).EnsureSuccessStatusCode();
+        var itemsPath = $"/api/cari-accounts/{supplier}/open-items";
+        using var openItems = JsonDocument.Parse(await client.GetStringAsync(itemsPath));
+        var open = Assert.Single(openItems.RootElement.EnumerateArray());
+        Assert.Equal(id, open.GetProperty("invoiceId").GetGuid());
+        Assert.Equal(3200m, open.GetProperty("tryAmount").GetDecimal());
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync(itemsPath + "/" + open.GetProperty("id").GetGuid())).StatusCode);
+        using var account = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + supplier));
+        Assert.Equal(-3200m, account.RootElement.GetProperty("currentBalance").GetDecimal());
+        (await client.PostAsJsonAsync(path + "/reopen-purchase", new { reason = "Düzeltme" })).EnsureSuccessStatusCode();
+        using var cancelled = JsonDocument.Parse(await client.GetStringAsync(itemsPath));
+        Assert.Empty(cancelled.RootElement.EnumerateArray());
+        using var final = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + supplier));
+        Assert.Equal(0m, final.RootElement.GetProperty("currentBalance").GetDecimal());
+        (await client.PostAsync(path + "/record-purchase", null)).EnsureSuccessStatusCode();
+        using var reopened = JsonDocument.Parse(await client.GetStringAsync(itemsPath));
+        Assert.Single(reopened.RootElement.EnumerateArray());
+    }
+
     [Fact]
     public async Task BankStatementMatchIsUniqueAndCanBeUndone()
     {

@@ -6,6 +6,7 @@ namespace ERP.Domain.Entities;
 public sealed class CariOpenItem : TenantOwnedEntity
 {
     public Guid CariAccountId { get; set; }
+    public Guid? InvoiceId { get; set; }
     public FinanceMovementType SettlementType { get; set; }
     public string DocumentNo { get; set; } = string.Empty;
     public DateOnly DocumentDate { get; set; }

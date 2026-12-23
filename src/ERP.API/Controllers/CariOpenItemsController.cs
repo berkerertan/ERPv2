@@ -18,7 +18,7 @@ public sealed class CariOpenItemsController(ErpDbContext db) : ControllerBase
     public sealed record AllocateRequest(Guid FinanceMovementId, decimal Amount);
     public sealed record ItemDto(Guid Id, string DocumentNo, DateOnly DocumentDate, DateOnly DueDate,
         FinanceMovementType SettlementType, string Currency, decimal OriginalAmount, decimal ExchangeRate,
-        decimal TryAmount, decimal SettledAmount, decimal RemainingAmount);
+        decimal TryAmount, decimal SettledAmount, decimal RemainingAmount, Guid? InvoiceId);
 
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<ItemDto>>> List(Guid cariId, CancellationToken token)
@@ -28,7 +28,7 @@ public sealed class CariOpenItemsController(ErpDbContext db) : ControllerBase
             .OrderBy(x => x.DueDate).ThenBy(x => x.Id)
             .Select(x => new ItemDto(x.Id, x.DocumentNo, x.DocumentDate, x.DueDate, x.SettlementType,
                 x.Currency, x.OriginalAmount, x.ExchangeRate, x.TryAmount, x.SettledAmount,
-                x.OriginalAmount - x.SettledAmount)).ToListAsync(token));
+                x.OriginalAmount - x.SettledAmount, x.InvoiceId)).ToListAsync(token));
     }
 
     [HttpPost]
@@ -153,6 +153,7 @@ public sealed class CariOpenItemsController(ErpDbContext db) : ControllerBase
         if (account is null) return NotFound();
         var item = await db.CariOpenItems.SingleOrDefaultAsync(x => x.Id == itemId && x.CariAccountId == cariId, token);
         if (item is null) return NoContent();
+        if (item.InvoiceId.HasValue) return Conflict("Faturaya bağlı belgeyi fatura ekranından taslağa alın.");
         if (item.SettledAmount != 0 || await db.CariOpenItemSettlements.AnyAsync(x => x.OpenItemId == itemId, token))
             return Conflict("Önce belge kapatmalarını geri alın.");
         account.CurrentBalance -= Sign(item.SettlementType) * item.TryAmount;

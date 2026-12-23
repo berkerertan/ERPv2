@@ -1,4 +1,4 @@
-﻿using ERP.Domain.Common;
+using ERP.Domain.Common;
 using ERP.Domain.Enums;
 
 namespace ERP.Domain.Entities;
@@ -31,6 +31,7 @@ public sealed class Invoice : TenantOwnedEntity
     public decimal GrandTotal { get; set; }
 
     public string Currency { get; set; } = "TRY";
+    public decimal? ExchangeRate { get; set; }
     public string? Uuid { get; set; }
     public string? Ettn { get; set; }
     public string? GibResponseCode { get; set; }
