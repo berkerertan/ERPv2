@@ -504,6 +504,48 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(-6400m, account.RootElement.GetProperty("currentBalance").GetDecimal());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForeignOpenItemPartialSettlementReconcilesAndCanBeUndone(bool useSqlite)
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: useSqlite);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        async Task<Guid> Create(string path, object body)
+        {
+            using var response = await client.PostAsJsonAsync(path, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var buyer = await Create("/api/cari-accounts", new { code = "FX-OPEN", name = "Döviz cari", type = 1 });
+        var path = $"/api/cari-accounts/{buyer}/open-items";
+        var item = await Create(path, new { settlementType = 1, documentNo = "OPEN-1", documentDate = "2026-12-01", dueDate = "2026-12-31", currency = "USD", amount = 100m, exchangeRate = 30m });
+        var movement = await Create("/api/finance-movements", new { cariAccountId = buyer, type = 1, currency = "USD", amount = 100m, exchangeRate = 32m });
+        var allocationPath = $"{path}/{item}/settlements";
+        async Task<Guid> Allocate(decimal amount)
+        {
+            using var response = await client.PostAsJsonAsync(allocationPath, new { financeMovementId = movement, amount });
+            response.EnsureSuccessStatusCode();
+            using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return payload.RootElement.GetProperty("id").GetGuid();
+        }
+        var first = await Allocate(40);
+        var second = await Allocate(60);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(allocationPath, new { financeMovementId = movement, amount = 1 })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync("/api/finance-movements/" + movement)).StatusCode);
+        using var items = JsonDocument.Parse(await client.GetStringAsync(path));
+        Assert.Equal(0m, Assert.Single(items.RootElement.EnumerateArray()).GetProperty("remainingAmount").GetDecimal());
+        using var account = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyer));
+        Assert.Equal(0m, account.RootElement.GetProperty("currentBalance").GetDecimal());
+        (await client.DeleteAsync(allocationPath + "/" + first)).EnsureSuccessStatusCode();
+        (await client.DeleteAsync(allocationPath + "/" + second)).EnsureSuccessStatusCode();
+        (await client.DeleteAsync("/api/finance-movements/" + movement)).EnsureSuccessStatusCode();
+        (await client.DeleteAsync(path + "/" + item)).EnsureSuccessStatusCode();
+        using var final = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyer));
+        Assert.Equal(0m, final.RootElement.GetProperty("currentBalance").GetDecimal());
+    }
+
     [Fact]
     public async Task BankStatementMatchIsUniqueAndCanBeUndone()
     {

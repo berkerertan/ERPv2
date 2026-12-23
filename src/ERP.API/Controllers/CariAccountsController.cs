@@ -302,7 +302,7 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
     public sealed record CariBalanceReconciliation(Guid CariAccountId, DateTime CheckedAtUtc, decimal RecordedBalance,
         decimal LegacyBalance, decimal Sales, decimal Purchases, decimal PurchaseInvoiceAdjustments,
         decimal Collections, decimal Payments, decimal SalesReturns, decimal PurchaseReturns,
-        decimal CalculatedBalance, decimal Difference, int UnpostedApprovedReturns);
+        decimal CalculatedBalance, decimal Difference, int UnpostedApprovedReturns, decimal OpenItemBalance = 0, decimal ExchangeDifference = 0);
 
     [HttpGet("{id:guid}/balance-reconciliation")]
     public async Task<ActionResult<CariBalanceReconciliation>> GetBalanceReconciliation(Guid id, CancellationToken token)
@@ -337,10 +337,17 @@ public sealed class CariAccountsController(IMediator mediator, ErpDbContext dbCo
             .ToListAsync(token);
         var salesReturns = returns.Where(row => row.BalancePosted && row.Type == ReturnType.Sales).Sum(row => RoundSupplierAmount(row.Amount));
         var purchaseReturns = returns.Where(row => row.BalancePosted && row.Type == ReturnType.Purchase).Sum(row => RoundSupplierAmount(row.Amount));
-        var calculated = legacy + sales - purchases - adjustments - collections + payments - salesReturns + purchaseReturns;
+        var openItems = await dbContext.CariOpenItems.AsNoTracking().Where(x => x.CariAccountId == id && x.TenantAccountId == tenant).ToListAsync(token);
+        var openItemBalance = openItems.Sum(x => x.SettlementType == FinanceMovementType.Collection ? x.TryAmount : -x.TryAmount);
+        var differences = await (from settlement in dbContext.CariOpenItemSettlements.AsNoTracking()
+            join item in dbContext.CariOpenItems.AsNoTracking() on settlement.OpenItemId equals item.Id
+            where item.CariAccountId == id && item.TenantAccountId == tenant && settlement.TenantAccountId == tenant
+            select new { item.SettlementType, Difference = settlement.SettlementTryAmount - settlement.BookedTryAmount }).ToListAsync(token);
+        var exchangeDifference = differences.Sum(x => x.SettlementType == FinanceMovementType.Collection ? x.Difference : -x.Difference);
+        var calculated = openItemBalance + exchangeDifference + legacy + sales - purchases - adjustments - collections + payments - salesReturns + purchaseReturns;
         var recorded = account.CurrentBalance;
         var result = new CariBalanceReconciliation(id, DateTime.UtcNow, recorded, legacy, sales, purchases, adjustments, collections,
-            payments, salesReturns, purchaseReturns, calculated, recorded - calculated, returns.Count(row => !row.BalancePosted));
+            payments, salesReturns, purchaseReturns, calculated, recorded - calculated, returns.Count(row => !row.BalancePosted), openItemBalance, exchangeDifference);
         await transaction.CommitAsync(token);
         return Ok(result);
     }

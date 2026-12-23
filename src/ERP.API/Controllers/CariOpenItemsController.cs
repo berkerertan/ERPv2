@@ -1,0 +1,174 @@
+using ERP.API.Common;
+using ERP.Application.Features.FinanceMovements;
+using ERP.Domain.Entities;
+using ERP.Domain.Enums;
+using ERP.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace ERP.API.Controllers;
+
+[ApiController]
+[Route("api/cari-accounts/{cariId:guid}/open-items")]
+[RequirePolicy("TierUserOrAdmin")]
+public sealed class CariOpenItemsController(ErpDbContext db) : ControllerBase
+{
+    public sealed record CreateRequest(FinanceMovementType SettlementType, string DocumentNo, DateOnly DocumentDate,
+        DateOnly DueDate, string Currency, decimal Amount, decimal? ExchangeRate);
+    public sealed record AllocateRequest(Guid FinanceMovementId, decimal Amount);
+    public sealed record ItemDto(Guid Id, string DocumentNo, DateOnly DocumentDate, DateOnly DueDate,
+        FinanceMovementType SettlementType, string Currency, decimal OriginalAmount, decimal ExchangeRate,
+        decimal TryAmount, decimal SettledAmount, decimal RemainingAmount);
+
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyList<ItemDto>>> List(Guid cariId, CancellationToken token)
+    {
+        if (!await db.CariAccounts.AnyAsync(x => x.Id == cariId, token)) return NotFound();
+        return Ok(await db.CariOpenItems.AsNoTracking().Where(x => x.CariAccountId == cariId)
+            .OrderBy(x => x.DueDate).ThenBy(x => x.Id)
+            .Select(x => new ItemDto(x.Id, x.DocumentNo, x.DocumentDate, x.DueDate, x.SettlementType,
+                x.Currency, x.OriginalAmount, x.ExchangeRate, x.TryAmount, x.SettledAmount,
+                x.OriginalAmount - x.SettledAmount)).ToListAsync(token));
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Create(Guid cariId, CreateRequest request, CancellationToken token)
+    {
+        var documentNo = request.DocumentNo?.Trim();
+        if (!Enum.IsDefined(request.SettlementType) || string.IsNullOrEmpty(documentNo) || documentNo.Length > 100 ||
+            request.DocumentDate == default || request.DueDate < request.DocumentDate ||
+            !ValidAmount(request.Amount)) return BadRequest("Geçerli belge, vade, yön ve tutar giriniz.");
+        var converted = FinanceMovementCurrency.Convert(request.Amount, request.Currency, request.ExchangeRate);
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await LockAccount(cariId, token);
+        if (account is null) return NotFound();
+        if (request.SettlementType == FinanceMovementType.Collection && account.Type == CariType.Supplier ||
+            request.SettlementType == FinanceMovementType.Payment && account.Type == CariType.BuyerBch)
+            return Conflict("Cari tipi belge yönüyle uyumsuz.");
+        if (await db.CariOpenItems.AnyAsync(x => x.CariAccountId == cariId && x.DocumentNo == documentNo &&
+            x.SettlementType == request.SettlementType, token)) return Conflict("Bu belge kayıtlı.");
+        var item = new CariOpenItem
+        {
+            TenantAccountId = account.TenantAccountId, CariAccountId = cariId, SettlementType = request.SettlementType,
+            DocumentNo = documentNo, DocumentDate = request.DocumentDate, DueDate = request.DueDate,
+            Currency = converted.Currency, OriginalAmount = request.Amount, ExchangeRate = converted.Rate ?? 1m,
+            TryAmount = converted.Amount
+        };
+        db.CariOpenItems.Add(item);
+        account.CurrentBalance += Sign(item.SettlementType) * item.TryAmount;
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Created($"/api/cari-accounts/{cariId}/open-items/{item.Id}", item.Id);
+    }
+
+    [HttpPost("{itemId:guid}/settlements")]
+    public async Task<IActionResult> Allocate(Guid cariId, Guid itemId, AllocateRequest request, CancellationToken token)
+    {
+        if (!ValidAmount(request.Amount)) return BadRequest("Pozitif kapatma tutarı giriniz.");
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        // Lock movement before account, matching the normal finance update order.
+        await db.FinanceMovements.Where(x => x.Id == request.FinanceMovementId && x.CariAccountId == cariId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Amount, x => x.Amount), token);
+        var movement = await db.FinanceMovements.SingleOrDefaultAsync(x => x.Id == request.FinanceMovementId && x.CariAccountId == cariId, token);
+        if (movement is null) return NotFound();
+        var account = await LockAccount(cariId, token);
+        if (account is null) return NotFound();
+        var item = await db.CariOpenItems.SingleOrDefaultAsync(x => x.Id == itemId && x.CariAccountId == cariId, token);
+        if (item is null) return NotFound();
+        if (movement.Currency != item.Currency || movement.Type != item.SettlementType ||
+            movement.TenantAccountId != item.TenantAccountId) return Conflict("Para birimi ve yön aynı olmalıdır.");
+        var allocated = await db.CariOpenItemSettlements.Where(x => x.FinanceMovementId == movement.Id).ToListAsync(token);
+        var original = movement.OriginalAmount ?? movement.Amount;
+        var remaining = original - allocated.Sum(x => x.Amount);
+        if (request.Amount > remaining || request.Amount > item.OriginalAmount - item.SettledAmount)
+            return Conflict("Kapatma tutarı açık belge veya hareket tutarını aşıyor.");
+        var previous = await db.CariOpenItemSettlements.Where(x => x.OpenItemId == itemId).ToListAsync(token);
+        var booked = Round((item.SettledAmount + request.Amount) * item.ExchangeRate) - previous.Sum(x => x.BookedTryAmount);
+        var paid = Round((original - remaining + request.Amount) * (movement.ExchangeRate ?? 1m)) - allocated.Sum(x => x.SettlementTryAmount);
+        var settlement = new CariOpenItemSettlement
+        {
+            TenantAccountId = item.TenantAccountId, OpenItemId = item.Id, FinanceMovementId = movement.Id,
+            Amount = request.Amount, BookedTryAmount = booked, SettlementTryAmount = paid
+        };
+        db.CariOpenItemSettlements.Add(settlement);
+        item.SettledAmount += request.Amount;
+        account.CurrentBalance += Sign(item.SettlementType) * (paid - booked);
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Ok(new { settlement.Id, settlement.Amount, settlement.BookedTryAmount, settlement.SettlementTryAmount,
+            ExchangeDifference = paid - booked });
+    }
+
+    [HttpGet("{itemId:guid}/candidates")]
+    public async Task<IActionResult> Candidates(Guid cariId, Guid itemId, CancellationToken token)
+    {
+        var item = await db.CariOpenItems.AsNoTracking().SingleOrDefaultAsync(x => x.Id == itemId && x.CariAccountId == cariId, token);
+        if (item is null) return NotFound();
+        var movements = await db.FinanceMovements.AsNoTracking()
+            .Where(x => x.CariAccountId == cariId && x.TenantAccountId == item.TenantAccountId &&
+                x.Currency == item.Currency && x.Type == item.SettlementType)
+            .OrderByDescending(x => x.MovementDateUtc).ToListAsync(token);
+        var movementIds = movements.Select(m => m.Id).ToArray();
+        var settlements = await db.CariOpenItemSettlements.AsNoTracking()
+            .Where(x => x.TenantAccountId == item.TenantAccountId && movementIds.Contains(x.FinanceMovementId))
+            .ToListAsync(token);
+        var allocated = settlements.GroupBy(x => x.FinanceMovementId).ToDictionary(x => x.Key, x => x.Sum(s => s.Amount));
+        return Ok(movements.Select(x => new { x.Id, x.ReferenceNo, x.MovementDateUtc,
+            Available = (x.OriginalAmount ?? x.Amount) - allocated.GetValueOrDefault(x.Id) })
+            .Where(x => x.Available > 0).Take(250));
+    }
+
+    [HttpGet("{itemId:guid}/settlements")]
+    public async Task<IActionResult> Settlements(Guid cariId, Guid itemId, CancellationToken token)
+    {
+        if (!await db.CariOpenItems.AnyAsync(x => x.Id == itemId && x.CariAccountId == cariId, token)) return NotFound();
+        return Ok(await db.CariOpenItemSettlements.AsNoTracking().Where(x => x.OpenItemId == itemId)
+            .OrderBy(x => x.CreatedAtUtc).Select(x => new { x.Id, x.FinanceMovementId, x.Amount,
+                x.BookedTryAmount, x.SettlementTryAmount, ExchangeDifference = x.SettlementTryAmount - x.BookedTryAmount }).ToListAsync(token));
+    }
+
+    [HttpDelete("{itemId:guid}/settlements/{settlementId:guid}")]
+    public async Task<IActionResult> Undo(Guid cariId, Guid itemId, Guid settlementId, CancellationToken token)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await LockAccount(cariId, token);
+        if (account is null) return NotFound();
+        var item = await db.CariOpenItems.SingleOrDefaultAsync(x => x.Id == itemId && x.CariAccountId == cariId, token);
+        if (item is null) return NotFound();
+        var settlement = await db.CariOpenItemSettlements.SingleOrDefaultAsync(x => x.Id == settlementId && x.OpenItemId == itemId, token);
+        if (settlement is null) return NoContent();
+        item.SettledAmount -= settlement.Amount;
+        account.CurrentBalance -= Sign(item.SettlementType) * (settlement.SettlementTryAmount - settlement.BookedTryAmount);
+        settlement.MarkAsDeleted();
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return NoContent();
+    }
+
+    [HttpDelete("{itemId:guid}")]
+    public async Task<IActionResult> Delete(Guid cariId, Guid itemId, CancellationToken token)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await LockAccount(cariId, token);
+        if (account is null) return NotFound();
+        var item = await db.CariOpenItems.SingleOrDefaultAsync(x => x.Id == itemId && x.CariAccountId == cariId, token);
+        if (item is null) return NoContent();
+        if (item.SettledAmount != 0 || await db.CariOpenItemSettlements.AnyAsync(x => x.OpenItemId == itemId, token))
+            return Conflict("Önce belge kapatmalarını geri alın.");
+        account.CurrentBalance -= Sign(item.SettlementType) * item.TryAmount;
+        item.MarkAsDeleted();
+        await db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return NoContent();
+    }
+
+    private async Task<CariAccount?> LockAccount(Guid cariId, CancellationToken token)
+    {
+        await db.CariAccounts.Where(x => x.Id == cariId).ExecuteUpdateAsync(s => s.SetProperty(x => x.CurrentBalance, x => x.CurrentBalance), token);
+        return await db.CariAccounts.SingleOrDefaultAsync(x => x.Id == cariId, token);
+    }
+
+    private static decimal Sign(FinanceMovementType type) => type == FinanceMovementType.Collection ? 1m : -1m;
+    private static decimal Round(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
+    private static bool ValidAmount(decimal amount) => amount > 0 && amount < 10_000_000_000_000_000m && Round(amount) == amount;
+}

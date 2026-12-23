@@ -34,6 +34,8 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
 
     public DbSet<CariAccount> CariAccounts => Set<CariAccount>();
     public DbSet<CariBalanceHistory> CariBalanceHistory => Set<CariBalanceHistory>();
+    public DbSet<CariOpenItem> CariOpenItems => Set<CariOpenItem>();
+    public DbSet<CariOpenItemSettlement> CariOpenItemSettlements => Set<CariOpenItemSettlement>();
     public DbSet<CariDebtItem> CariDebtItems => Set<CariDebtItem>();
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<Branch> Branches => Set<Branch>();
@@ -450,6 +452,31 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             builder.HasQueryFilter(x => BypassTenantFilter || x.TenantAccountId == CurrentTenantIdOrEmpty);
         });
 
+        modelBuilder.Entity<CariOpenItem>(builder =>
+        {
+            builder.ToTable("CariOpenItems");
+            builder.Property(x => x.DocumentNo).HasMaxLength(100).IsRequired();
+            builder.Property(x => x.Currency).HasMaxLength(3).IsRequired();
+            builder.Property(x => x.OriginalAmount).HasPrecision(18, 2);
+            builder.Property(x => x.ExchangeRate).HasPrecision(18, 8);
+            builder.Property(x => x.TryAmount).HasPrecision(18, 2);
+            builder.Property(x => x.SettledAmount).HasPrecision(18, 2);
+            builder.HasIndex(x => new { x.TenantAccountId, x.CariAccountId, x.DueDate });
+            builder.HasOne<CariAccount>().WithMany().HasForeignKey(x => x.CariAccountId).OnDelete(DeleteBehavior.Restrict);
+            ConfigureTenantEntity(builder);
+        });
+        modelBuilder.Entity<CariOpenItemSettlement>(builder =>
+        {
+            builder.ToTable("CariOpenItemSettlements");
+            builder.Property(x => x.Amount).HasPrecision(18, 2);
+            builder.Property(x => x.BookedTryAmount).HasPrecision(18, 2);
+            builder.Property(x => x.SettlementTryAmount).HasPrecision(18, 2);
+            builder.HasIndex(x => new { x.TenantAccountId, x.OpenItemId });
+            builder.HasIndex(x => x.FinanceMovementId);
+            builder.HasOne<CariOpenItem>().WithMany().HasForeignKey(x => x.OpenItemId).OnDelete(DeleteBehavior.Restrict);
+            builder.HasOne<FinanceMovement>().WithMany().HasForeignKey(x => x.FinanceMovementId).OnDelete(DeleteBehavior.Restrict);
+            ConfigureTenantEntity(builder);
+        });
         modelBuilder.Entity<CariDebtItem>(builder =>
         {
             builder.ToTable("CariDebtItems");

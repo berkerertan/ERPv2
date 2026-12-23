@@ -939,6 +939,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         }
         if (tx.TreasuryTransferId.HasValue) return Conflict("Virman işlemi tek taraflı silinemez.");
         if (tx.IsReconciliationLink) return Conflict("Önce kasa eşleştirmesini kaldırın.");
+        if (tx.FinanceMovementId.HasValue && await dbContext.CariOpenItemSettlements.AnyAsync(x => x.FinanceMovementId == tx.FinanceMovementId, cancellationToken))
+            return Conflict("Önce cari belge kapatmalarını geri alın.");
         if (tx.FinanceMovementId.HasValue && await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == tx.FinanceMovementId, cancellationToken))
             return Conflict("Çek veya senet tahsilatına bağlı kasa işlemi silinemez.");
 
@@ -1281,6 +1283,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         }
         if (tx.TreasuryTransferId.HasValue) return Conflict("Virman işlemi tek taraflı silinemez.");
         if (tx.IsStatementMatch) return Conflict("Önce banka eşleştirmesini kaldırın.");
+        if (tx.FinanceMovementId.HasValue && await dbContext.CariOpenItemSettlements.AnyAsync(x => x.FinanceMovementId == tx.FinanceMovementId, cancellationToken))
+            return Conflict("Önce cari belge kapatmalarını geri alın.");
         if (tx.FinanceMovementId.HasValue && await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == tx.FinanceMovementId, cancellationToken))
             return Conflict("Çek veya senet tahsilatına bağlı banka işlemi silinemez.");
 

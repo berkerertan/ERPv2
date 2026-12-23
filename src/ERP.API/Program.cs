@@ -575,6 +575,22 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     """);
             }
             await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS CariOpenItems (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    CariAccountId TEXT NOT NULL REFERENCES CariAccounts(Id), SettlementType INTEGER NOT NULL,
+                    DocumentNo TEXT NOT NULL, DocumentDate TEXT NOT NULL, DueDate TEXT NOT NULL, Currency TEXT NOT NULL,
+                    OriginalAmount TEXT NOT NULL, ExchangeRate TEXT NOT NULL, TryAmount TEXT NOT NULL, SettledAmount TEXT NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE INDEX IF NOT EXISTS IX_CariOpenItems_TenantAccountId_CariAccountId_DueDate ON CariOpenItems(TenantAccountId, CariAccountId, DueDate);
+                CREATE TABLE IF NOT EXISTS CariOpenItemSettlements (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    OpenItemId TEXT NOT NULL REFERENCES CariOpenItems(Id), FinanceMovementId TEXT NOT NULL REFERENCES FinanceMovements(Id),
+                    Amount TEXT NOT NULL, BookedTryAmount TEXT NOT NULL, SettlementTryAmount TEXT NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE INDEX IF NOT EXISTS IX_CariOpenItemSettlements_TenantAccountId_OpenItemId ON CariOpenItemSettlements(TenantAccountId, OpenItemId);
+                CREATE INDEX IF NOT EXISTS IX_CariOpenItemSettlements_FinanceMovementId ON CariOpenItemSettlements(FinanceMovementId);
                 CREATE TABLE IF NOT EXISTS ExchangeRates (
                     Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
                     RateDate TEXT NOT NULL, SourceCurrency TEXT NOT NULL, TargetCurrency TEXT NOT NULL, Rate TEXT NOT NULL,

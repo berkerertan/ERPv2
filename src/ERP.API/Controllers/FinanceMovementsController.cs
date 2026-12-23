@@ -90,6 +90,8 @@ public sealed class FinanceMovementsController(IMediator mediator, ErpDbContext 
 
     private async Task<string?> GetMutationBlockReason(Guid id, CancellationToken token)
     {
+        if (await dbContext.CariOpenItemSettlements.AnyAsync(x => x.FinanceMovementId == id, token))
+            return "Önce cari belge kapatmalarını geri alın." ;
         if (await dbContext.CheckNotes.AnyAsync(x => x.RelatedFinanceMovementId == id, token))
             return "Çek veya senet tahsilatına bağlı hareket değiştirilemez.";
         if (await dbContext.BankTransactions.AnyAsync(x => x.FinanceMovementId == id && x.IsStatementMatch, token))
