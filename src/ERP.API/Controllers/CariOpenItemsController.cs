@@ -31,6 +31,47 @@ public sealed class CariOpenItemsController(ErpDbContext db) : ControllerBase
                 x.OriginalAmount - x.SettledAmount, x.InvoiceId)).ToListAsync(token));
     }
 
+    public sealed record ValuationRow(Guid Id, string DocumentNo, DateOnly DueDate, string Currency,
+        decimal RemainingAmount, decimal BookedTryAmount, decimal? Rate, decimal? ValuedTryAmount, decimal? Difference);
+
+    [HttpGet("valuation")]
+    public async Task<IActionResult> Valuation(Guid cariId, DateOnly date, CancellationToken token)
+    {
+        if (date == default || date > DateOnly.FromDateTime(DateTime.UtcNow.AddHours(3)))
+            return BadRequest("Geçerli kur tarihi seçiniz.");
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        var account = await db.CariAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == cariId, token);
+        if (account is null) return NotFound();
+        var items = await db.CariOpenItems.AsNoTracking().Where(x => x.CariAccountId == cariId &&
+            x.TenantAccountId == account.TenantAccountId && x.DocumentDate <= date)
+            .OrderBy(x => x.DueDate).ToListAsync(token);
+        items = items.Where(x => x.OriginalAmount > x.SettledAmount).ToList();
+        var ids = items.Select(x => x.Id).ToArray();
+        var settlements = await db.CariOpenItemSettlements.AsNoTracking().Where(x =>
+            x.TenantAccountId == account.TenantAccountId && ids.Contains(x.OpenItemId)).ToListAsync(token);
+        var booked = settlements.GroupBy(x => x.OpenItemId).ToDictionary(g => g.Key, g => g.Sum(x => x.BookedTryAmount));
+        var rates = await db.ExchangeRates.AsNoTracking().Where(x => x.TenantAccountId == account.TenantAccountId &&
+            x.RateDate == date && x.TargetCurrency == "TRY").ToDictionaryAsync(x => x.SourceCurrency, x => x.Rate, token);
+        var rows = new List<ValuationRow>();
+        foreach (var item in items)
+        {
+            var remaining = item.OriginalAmount - item.SettledAmount;
+            var book = item.TryAmount - booked.GetValueOrDefault(item.Id);
+            decimal? rate = item.Currency == "TRY" ? 1m : rates.TryGetValue(item.Currency, out var found) ? found : null;
+            decimal? value = rate.HasValue && remaining < 10_000_000_000_000_000m / rate.Value
+                ? Round(remaining * rate.Value) : null;
+            rows.Add(new ValuationRow(item.Id, item.DocumentNo, item.DueDate, item.Currency, remaining,
+                Sign(item.SettlementType) * book, rate, value.HasValue ? Sign(item.SettlementType) * value : null,
+                value.HasValue ? Sign(item.SettlementType) * (value - book) : null));
+        }
+        await transaction.CommitAsync(token);
+        return Ok(new { RateDate = date, AsOfUtc = DateTime.UtcNow, Rows = rows,
+            TotalBookedTry = rows.Sum(x => x.BookedTryAmount),
+            MissingRateCount = rows.Count(x => !x.ValuedTryAmount.HasValue),
+            TotalValuedTry = rows.All(x => x.ValuedTryAmount.HasValue) ? rows.Sum(x => x.ValuedTryAmount) : null,
+            TotalDifference = rows.All(x => x.Difference.HasValue) ? rows.Sum(x => x.Difference) : null });
+    }
+
     [HttpPost]
     public async Task<IActionResult> Create(Guid cariId, CreateRequest request, CancellationToken token)
     {

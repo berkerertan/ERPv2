@@ -587,6 +587,36 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task OpenItemValuationUsesRemainingBookAmountAndReportsMissingRates()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        async Task<Guid> Create(string path, object body)
+        {
+            using var response = await client.PostAsJsonAsync(path, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var buyer = await Create("/api/cari-accounts", new { code = "FX-VALUE", name = "Değerleme", type = 1 });
+        var path = $"/api/cari-accounts/{buyer}/open-items";
+        var open = await Create(path, new { settlementType = 1, documentNo = "VAL-1", documentDate = "2024-12-01", dueDate = "2024-12-31", currency = "USD", amount = 100m, exchangeRate = 30m });
+        var finance = await Create("/api/finance-movements", new { cariAccountId = buyer, type = 1, amount = 40m, currency = "USD", exchangeRate = 32m });
+        (await client.PostAsJsonAsync($"{path}/{open}/settlements", new { financeMovementId = finance, amount = 40m })).EnsureSuccessStatusCode();
+        const string date = "?date=2024-12-31";
+        using var missing = JsonDocument.Parse(await client.GetStringAsync(path + "/valuation" + date));
+        Assert.Equal(1, missing.RootElement.GetProperty("missingRateCount").GetInt32());
+        Assert.Equal(JsonValueKind.Null, missing.RootElement.GetProperty("totalDifference").ValueKind);
+        (await client.PutAsJsonAsync("/api/accounting/exchange-rates", new { rateDate = "2024-12-31", sourceCurrency = "USD", targetCurrency = "TRY", rate = 35m })).EnsureSuccessStatusCode();
+        using var result = JsonDocument.Parse(await client.GetStringAsync(path + "/valuation" + date));
+        var row = Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray());
+        Assert.Equal(60m, row.GetProperty("remainingAmount").GetDecimal());
+        Assert.Equal(1800m, row.GetProperty("bookedTryAmount").GetDecimal());
+        Assert.Equal(2100m, row.GetProperty("valuedTryAmount").GetDecimal());
+        Assert.Equal(300m, result.RootElement.GetProperty("totalDifference").GetDecimal());
+    }
+
+    [Fact]
     public async Task BankStatementMatchIsUniqueAndCanBeUndone()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
