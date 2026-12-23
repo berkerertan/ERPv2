@@ -34,6 +34,18 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<decimal> GetAvailableQuantityAsync(Guid warehouseId, Guid productId, Guid? excludedSalesOrderId, CancellationToken cancellationToken = default)
+    {
+        var physical = await GetCurrentQuantityAsync(warehouseId, productId, cancellationToken);
+        var reserved = await (from item in _dbContext.SalesOrderItems
+            join order in _dbContext.SalesOrders on item.SalesOrderId equals order.Id
+            where order.WarehouseId == warehouseId && item.ProductId == productId &&
+                order.Status == OrderStatus.Draft && order.StockReserved && order.Id != excludedSalesOrderId &&
+                item.TenantAccountId == order.TenantAccountId
+            select item.Quantity).SumAsync(cancellationToken);
+        return physical - reserved;
+    }
+
     public async Task<decimal> GetCurrentQuantityAsync(Guid warehouseId, Guid productId, CancellationToken cancellationToken = default)
     {
         return await _dbContext.StockMovements

@@ -636,6 +636,10 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_CariOpenItemSettlements_JournalEntryId ON CariOpenItemSettlements(JournalEntryId)
                     WHERE JournalEntryId IS NOT NULL
                 """);
+            var reservedColumn = await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM pragma_table_info('SalesOrders') WHERE name = 'StockReserved'").SingleAsync();
+            if (reservedColumn == 0)
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE SalesOrders ADD COLUMN StockReserved INTEGER NOT NULL DEFAULT 0");
             var payableColumn = await dbContext.Database.SqlQueryRaw<int>(
                 "SELECT COUNT(*) AS Value FROM pragma_table_info('Invoices') WHERE name = 'PurchasePayableReconciled'").SingleAsync();
             if (payableColumn == 0)

@@ -64,7 +64,7 @@ public sealed class UpdateStockMovementCommandHandler(
 
         if (request.Type == StockMovementType.Out)
         {
-            var current = await stockMovementRepository.GetCurrentQuantityAsync(request.WarehouseId, request.ProductId, cancellationToken);
+            var current = await stockMovementRepository.GetAvailableQuantityAsync(request.WarehouseId, request.ProductId, null, cancellationToken);
             var currentMovementSigned = GetSignedQuantity(
                 movement.WarehouseId == request.WarehouseId && movement.ProductId == request.ProductId
                     ? movement

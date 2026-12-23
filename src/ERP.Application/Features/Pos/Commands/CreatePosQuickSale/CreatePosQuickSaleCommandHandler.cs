@@ -53,7 +53,7 @@ public sealed class CreatePosQuickSaleCommandHandler(
         foreach (var grouped in resolvedItems.GroupBy(x => x.Product.Id))
         {
             var requestedQuantity = grouped.Sum(x => x.Quantity);
-            var available = await stockMovementRepository.GetCurrentQuantityAsync(request.WarehouseId, grouped.Key, cancellationToken);
+            var available = await stockMovementRepository.GetAvailableQuantityAsync(request.WarehouseId, grouped.Key, null, cancellationToken);
             if (available < requestedQuantity)
             {
                 var productName = grouped.First().Product.Name;

@@ -33,9 +33,9 @@ public sealed class ApproveSalesOrderCommandHandler(
         var availableByProduct = new Dictionary<Guid, decimal>();
         foreach (var group in order.Items.GroupBy(x => x.ProductId))
         {
-            var available = await stockMovementRepository.GetCurrentQuantityAsync(
+            var available = await stockMovementRepository.GetAvailableQuantityAsync(
                 order.WarehouseId,
-                group.Key,
+                group.Key, order.Id,
                 cancellationToken);
 
             availableByProduct[group.Key] = available;
@@ -67,6 +67,7 @@ public sealed class ApproveSalesOrderCommandHandler(
         buyerBchCari.CurrentBalance += total;
         await cariAccountRepository.UpdateAsync(buyerBchCari, cancellationToken);
 
+        order.StockReserved = false;
         order.Status = OrderStatus.Approved;
         order.ApprovedAtUtc = DateTime.UtcNow;
         order.ApprovedByUserId = request.ApprovedByUserId;

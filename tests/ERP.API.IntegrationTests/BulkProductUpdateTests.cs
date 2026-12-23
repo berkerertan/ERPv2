@@ -660,6 +660,46 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task SalesReservationProtectsAvailableStockAndIsConsumedOnApproval()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var warehouse = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var product = await CreateProductAsync(client, "RES-1", "Rezerve ürün");
+        using var buyerResponse = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "RES-CARI", name = "Alıcı", type = 1 });
+        buyerResponse.EnsureSuccessStatusCode();
+        var buyer = await DeserializeGuidAsync(buyerResponse);
+        var stock = new { warehouseId = warehouse, productId = product, type = 1, quantity = 10m, unitPrice = 20m };
+        (await client.PostAsJsonAsync("/api/stock-movements", stock)).EnsureSuccessStatusCode();
+        async Task<Guid> Order(string number, decimal quantity)
+        {
+            using var response = await client.PostAsJsonAsync("/api/sales-orders", new { orderNo = number,
+                warehouseId = warehouse, customerCariAccountId = buyer,
+                items = new[] { new { productId = product, quantity, unitPrice = 20m } } });
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var first = await Order("RES-01", 7m);
+        var second = await Order("RES-02", 4m);
+        string Path(Guid id) => "/api/sales-orders/" + id;
+        (await client.PutAsJsonAsync(Path(first) + "/reservation", new { })).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync(Path(first) + "/reservation", new { })).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PutAsJsonAsync(Path(second) + "/reservation", new { })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync(Path(second) + "/approve", null)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/api/stock-movements", stock with { type = 2, quantity = 4m })).StatusCode);
+        using var detail = JsonDocument.Parse(await client.GetStringAsync(Path(first)));
+        Assert.True(detail.RootElement.GetProperty("stockReserved").GetBoolean());
+        (await client.DeleteAsync(Path(first) + "/reservation")).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync(Path(second) + "/reservation", new { })).EnsureSuccessStatusCode();
+        (await client.PostAsync(Path(second) + "/approve", null)).EnsureSuccessStatusCode();
+        using var balance = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.Equal(6m, balance.RootElement.EnumerateArray().Single(row => row.GetProperty("productId").GetGuid() == product).GetProperty("balance").GetDecimal());
+        using var approved = JsonDocument.Parse(await client.GetStringAsync(Path(second)));
+        Assert.False(approved.RootElement.GetProperty("stockReserved").GetBoolean());
+    }
+
+    [Fact]
     public async Task BankStatementMatchIsUniqueAndCanBeUndone()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

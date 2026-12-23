@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Exceptions;
 using MediatR;
 
@@ -20,7 +20,7 @@ public sealed class ScanPosProductQueryHandler(
         var product = await productRepository.GetByBarcodeAsync(barcode, cancellationToken)
             ?? throw new NotFoundException("Product not found for scanned barcode/QR.");
 
-        var availableStock = await stockMovementRepository.GetCurrentQuantityAsync(request.WarehouseId, product.Id, cancellationToken);
+        var availableStock = await stockMovementRepository.GetAvailableQuantityAsync(request.WarehouseId, product.Id, null, cancellationToken);
 
         return new PosProductScanDto(
             product.Id,

@@ -1,4 +1,4 @@
-﻿using ERP.Domain.Enums;
+using ERP.Domain.Enums;
 
 namespace ERP.Application.Features.SalesOrders.Queries.GetSalesOrders;
 
@@ -18,4 +18,4 @@ public sealed record SalesOrderDto(
     string? CancelledByUserName,
     string? CancellationReason,
     decimal TotalAmount,
-    IReadOnlyList<SalesOrderItemDto> Items);
+    IReadOnlyList<SalesOrderItemDto> Items, bool StockReserved = false);

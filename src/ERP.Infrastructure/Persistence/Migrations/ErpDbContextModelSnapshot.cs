@@ -3645,6 +3645,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("int");
 
+                    b.Property<bool>("StockReserved")
+                        .HasColumnType("bit");
+
                     b.Property<Guid>("TenantAccountId")
                         .HasColumnType("uniqueidentifier");
 

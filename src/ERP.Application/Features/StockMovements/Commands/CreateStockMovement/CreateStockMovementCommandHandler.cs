@@ -51,10 +51,9 @@ public sealed class CreateStockMovementCommandHandler(
 
         if (request.Type == StockMovementType.Out)
         {
-            var current = await stockMovementRepository.GetCurrentQuantityAsync(
+            var current = await stockMovementRepository.GetAvailableQuantityAsync(
                 request.WarehouseId,
-                request.ProductId,
-                cancellationToken);
+                request.ProductId, null, cancellationToken);
 
             if (current < request.Quantity)
             {

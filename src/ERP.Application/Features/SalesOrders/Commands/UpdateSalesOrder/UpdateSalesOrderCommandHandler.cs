@@ -23,6 +23,7 @@ public sealed class UpdateSalesOrderCommandHandler(
             throw new ConflictException("Only draft sales orders can be updated.");
         }
 
+        if (order.StockReserved) throw new ConflictException("Önce stok rezervasyonunu kaldırın.");
         var existingWithOrderNo = await salesOrderRepository.GetByOrderNoAsync(request.OrderNo, cancellationToken);
         if (existingWithOrderNo is not null && existingWithOrderNo.Id != order.Id)
         {

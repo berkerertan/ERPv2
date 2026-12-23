@@ -23,6 +23,7 @@ public sealed class RejectSalesOrderCommandHandler(
             throw new ConflictException("Only draft sales orders can be rejected.");
         }
 
+        order.StockReserved = false;
         order.Status = OrderStatus.Cancelled;
         order.CancelledAtUtc = DateTime.UtcNow;
         order.CancelledByUserId = request.CancelledByUserId;

@@ -45,6 +45,8 @@ public sealed class StockMovementRepository : InMemoryRepository<StockMovement>,
         }
     }
 
+    public Task<decimal> GetAvailableQuantityAsync(Guid warehouseId, Guid productId, Guid? excludedSalesOrderId, CancellationToken cancellationToken = default) => GetCurrentQuantityAsync(warehouseId, productId, cancellationToken);
+
     public Task<decimal> GetCurrentQuantityAsync(Guid warehouseId, Guid productId, CancellationToken cancellationToken = default)
     {
         lock (_store.SyncRoot)

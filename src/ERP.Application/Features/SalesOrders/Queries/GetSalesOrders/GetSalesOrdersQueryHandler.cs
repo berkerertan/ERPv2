@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using MediatR;
 
 namespace ERP.Application.Features.SalesOrders.Queries.GetSalesOrders;
@@ -25,7 +25,7 @@ public sealed class GetSalesOrdersQueryHandler(ISalesOrderRepository salesOrderR
                 order.CancelledByUserName,
                 order.CancellationReason,
                 order.Items.Sum(item => item.Quantity * item.UnitPrice),
-                order.Items.Select(item => new SalesOrderItemDto(item.ProductId, item.Quantity, item.UnitPrice)).ToList()))
+                order.Items.Select(item => new SalesOrderItemDto(item.ProductId, item.Quantity, item.UnitPrice)).ToList(), order.StockReserved && order.Status == ERP.Domain.Enums.OrderStatus.Draft))
             .ToList();
     }
 }

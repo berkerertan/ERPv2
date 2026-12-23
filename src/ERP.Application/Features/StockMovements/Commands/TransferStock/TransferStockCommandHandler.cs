@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Application.Common.Exceptions;
 using ERP.Domain.Entities;
 using ERP.Domain.Enums;
@@ -46,10 +46,9 @@ public sealed class TransferStockCommandHandler(
             throw new NotFoundException("Product not found.");
         }
 
-        var available = await stockMovementRepository.GetCurrentQuantityAsync(
+        var available = await stockMovementRepository.GetAvailableQuantityAsync(
             request.SourceWarehouseId,
-            request.ProductId,
-            cancellationToken);
+            request.ProductId, null, cancellationToken);
 
         if (available < request.Quantity)
         {

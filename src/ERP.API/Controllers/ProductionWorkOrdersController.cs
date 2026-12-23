@@ -115,7 +115,7 @@ public sealed class ProductionWorkOrdersController(ErpDbContext db, IStockMoveme
                 var quantity = net + waste;
                 if (quantity > 999999999999999.999m) return BadRequest("Hammadde miktarı stok sınırını aşıyor.");
                 if (quantity == 0) continue;
-                if (await stock.GetCurrentQuantityAsync(order.WarehouseId, material.ProductId, token) < quantity)
+                if (await stock.GetAvailableQuantityAsync(order.WarehouseId, material.ProductId, null, token) < quantity)
                     return Conflict($"Yetersiz hammadde stoğu ({material.ProductId}).");
                 totalCost += quantity * material.UnitCost;
                 if (net > 0) movements.Add(Movement(order, material.ProductId, net, material.UnitCost, StockMovementType.Out, StockMovementReason.ProductionConsumption));

@@ -77,8 +77,9 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
 
     [HttpPost]
     [ProducesResponseType(typeof(Guid), StatusCodes.Status201Created)]
-    public async Task<ActionResult<Guid>> Create([FromBody] CreateStockMovementRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<Guid>> Create([FromBody] CreateStockMovementRequest request, [FromServices] ErpDbContext dbContext, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var command = new CreateStockMovementCommand(
             request.WarehouseId,
             request.ProductId,
@@ -92,6 +93,7 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
             request.ProofImagePublicId);
 
         var id = await mediator.Send(command, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return Created($"/api/stock-movements/{id}", id);
     }
 
@@ -233,8 +235,9 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
 
     [HttpPut("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public async Task<IActionResult> Update(Guid id, [FromBody] UpdateStockMovementRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> Update(Guid id, [FromBody] UpdateStockMovementRequest request, [FromServices] ErpDbContext dbContext, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var command = new UpdateStockMovementCommand(
             id,
             request.WarehouseId,
@@ -249,6 +252,7 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
             request.ProofImagePublicId);
 
         await mediator.Send(command, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
