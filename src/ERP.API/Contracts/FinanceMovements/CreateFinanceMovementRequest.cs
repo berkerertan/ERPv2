@@ -1,4 +1,4 @@
-﻿using ERP.Domain.Enums;
+using ERP.Domain.Enums;
 
 namespace ERP.API.Contracts.FinanceMovements;
 
@@ -7,4 +7,4 @@ public sealed record CreateFinanceMovementRequest(
     FinanceMovementType Type,
     decimal Amount,
     string? Description,
-    string? ReferenceNo);
+    string? ReferenceNo, string Currency = "TRY", decimal? ExchangeRate = null);

@@ -13,6 +13,7 @@ public sealed class CreateFinanceMovementCommandHandler(
 {
     public async Task<Guid> Handle(CreateFinanceMovementCommand request, CancellationToken cancellationToken)
     {
+        var conversion = FinanceMovementCurrency.Convert(request.Amount, request.Currency, request.ExchangeRate);
         var cari = await cariAccountRepository.LockForBalanceUpdateAsync(request.CariAccountId, cancellationToken)
             ?? throw new NotFoundException("Cari account not found.");
 
@@ -28,11 +29,11 @@ public sealed class CreateFinanceMovementCommandHandler(
 
         if (request.Type == FinanceMovementType.Collection)
         {
-            cari.CurrentBalance -= request.Amount;
+            cari.CurrentBalance -= conversion.Amount;
         }
         else
         {
-            cari.CurrentBalance += request.Amount;
+            cari.CurrentBalance += conversion.Amount;
         }
 
         await cariAccountRepository.UpdateAsync(cari, cancellationToken);
@@ -42,7 +43,7 @@ public sealed class CreateFinanceMovementCommandHandler(
             TenantAccountId = cari.TenantAccountId,
             CariAccountId = request.CariAccountId,
             Type = request.Type,
-            Amount = request.Amount,
+            Amount = conversion.Amount, Currency = conversion.Currency, OriginalAmount = conversion.OriginalAmount, ExchangeRate = conversion.Rate,
             Description = request.Description,
             ReferenceNo = request.ReferenceNo,
             MovementDateUtc = DateTime.UtcNow

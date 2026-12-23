@@ -396,6 +396,40 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(0.5m, firstBatch.GetProperty("actualWaste").GetProperty(materialId.ToString()).GetDecimal());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForeignFinanceMovementPostsAndReversesTryBalance(bool useSqlite)
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: useSqlite);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var accountResponse = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "FX-MOV", name = "Döviz cari", type = 1 });
+        accountResponse.EnsureSuccessStatusCode();
+        var buyer = await DeserializeGuidAsync(accountResponse);
+        const string path = "/api/finance-movements";
+        var request = new { cariAccountId = buyer, type = 1, amount = 10m, currency = "USD", exchangeRate = 32.125m };
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, request with { exchangeRate = 0m })).StatusCode);
+        var response = await client.PostAsJsonAsync(path, request);
+        response.EnsureSuccessStatusCode();
+        var id = await DeserializeGuidAsync(response);
+        async Task<decimal> Balance()
+        {
+            using var account = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyer));
+            return account.RootElement.GetProperty("currentBalance").GetDecimal();
+        }
+        Assert.Equal(-321.25m, await Balance());
+        using var record = JsonDocument.Parse(await client.GetStringAsync(path + "/" + id));
+        Assert.Equal(321.25m, record.RootElement.GetProperty("amount").GetDecimal());
+        Assert.Equal(10m, record.RootElement.GetProperty("originalAmount").GetDecimal());
+        Assert.Equal("USD", record.RootElement.GetProperty("currency").GetString());
+        Assert.Equal(32.125m, record.RootElement.GetProperty("exchangeRate").GetDecimal());
+        (await client.PutAsJsonAsync(path + "/" + id, request with { amount = 12m })).EnsureSuccessStatusCode();
+        Assert.Equal(-385.50m, await Balance());
+        (await client.DeleteAsync(path + "/" + id)).EnsureSuccessStatusCode();
+        Assert.Equal(0m, await Balance());
+    }
+
     [Fact]
     public async Task BankStatementMatchIsUniqueAndCanBeUndone()
     {

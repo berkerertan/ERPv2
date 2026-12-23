@@ -9,4 +9,4 @@ public sealed record UpdateFinanceMovementCommand(
     FinanceMovementType Type,
     decimal Amount,
     string? Description,
-    string? ReferenceNo) : IRequest;
+    string? ReferenceNo, string Currency = "TRY", decimal? ExchangeRate = null) : IRequest;

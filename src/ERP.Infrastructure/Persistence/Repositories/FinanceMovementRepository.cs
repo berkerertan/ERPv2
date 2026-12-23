@@ -1,4 +1,4 @@
-﻿using ERP.Application.Abstractions.Persistence;
+using ERP.Application.Abstractions.Persistence;
 using ERP.Domain.Entities;
 using ERP.Application.Features.FinanceMovements.Queries.GetFinanceMovements;
 using Microsoft.EntityFrameworkCore;
@@ -24,7 +24,7 @@ public sealed class FinanceMovementRepository : EfRepository<FinanceMovement>, I
                 _dbContext.CheckNotes.Any(note => note.TenantAccountId == row.TenantAccountId && note.RelatedFinanceMovementId == row.Id) ? "CheckNote" :
                 _dbContext.BankTransactions.Any(tx => tx.TenantAccountId == row.TenantAccountId && tx.FinanceMovementId == row.Id && tx.IsStatementMatch) ? "BankMatch" :
                 _dbContext.BankTransactions.Any(tx => tx.TenantAccountId == row.TenantAccountId && tx.FinanceMovementId == row.Id) ? "Bank" :
-                _dbContext.CashTransactions.Any(tx => tx.TenantAccountId == row.TenantAccountId && tx.FinanceMovementId == row.Id) ? "Cash" : null))
+                _dbContext.CashTransactions.Any(tx => tx.TenantAccountId == row.TenantAccountId && tx.FinanceMovementId == row.Id) ? "Cash" : null, row.Currency, row.OriginalAmount, row.ExchangeRate))
             .ToListAsync(cancellationToken);
     }
 }

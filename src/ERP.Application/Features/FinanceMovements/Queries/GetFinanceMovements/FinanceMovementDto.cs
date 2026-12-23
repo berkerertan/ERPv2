@@ -1,4 +1,4 @@
-﻿using ERP.Domain.Enums;
+using ERP.Domain.Enums;
 
 namespace ERP.Application.Features.FinanceMovements.Queries.GetFinanceMovements;
 
@@ -10,4 +10,4 @@ public sealed record FinanceMovementDto(
     DateTime MovementDateUtc,
     string? Description,
     string? ReferenceNo,
-    string? LinkedSource = null);
+    string? LinkedSource = null, string Currency = "TRY", decimal? OriginalAmount = null, decimal? ExchangeRate = null);

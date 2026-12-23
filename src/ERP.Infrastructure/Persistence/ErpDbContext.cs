@@ -1002,6 +1002,9 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<FinanceMovement>(builder =>
         {
             builder.ToTable("FinanceMovements");
+            builder.Property(x => x.Currency).HasMaxLength(3).HasDefaultValue("TRY");
+            builder.Property(x => x.OriginalAmount).HasPrecision(18, 2);
+            builder.Property(x => x.ExchangeRate).HasPrecision(18, 8);
             builder.HasIndex(x => new { x.TenantAccountId, x.CariAccountId, x.MovementDateUtc });
             builder.Property(x => x.Amount).HasPrecision(18, 2);
             builder.Property(x => x.Description).HasMaxLength(250);

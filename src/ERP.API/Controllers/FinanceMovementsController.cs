@@ -45,7 +45,7 @@ public sealed class FinanceMovementsController(IMediator mediator, ErpDbContext 
             request.Type,
             request.Amount,
             request.Description,
-            request.ReferenceNo), cancellationToken);
+            request.ReferenceNo, request.Currency, request.ExchangeRate), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return Created($"/api/finance-movements/{id}", id);
     }
@@ -64,7 +64,7 @@ public sealed class FinanceMovementsController(IMediator mediator, ErpDbContext 
             request.Type,
             request.Amount,
             request.Description,
-            request.ReferenceNo);
+            request.ReferenceNo, request.Currency, request.ExchangeRate);
 
         await mediator.Send(command, cancellationToken);
         await transaction.CommitAsync(cancellationToken);

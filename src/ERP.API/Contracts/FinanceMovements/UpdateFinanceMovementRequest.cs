@@ -7,4 +7,4 @@ public sealed record UpdateFinanceMovementRequest(
     FinanceMovementType Type,
     decimal Amount,
     string? Description,
-    string? ReferenceNo);
+    string? ReferenceNo, string Currency = "TRY", decimal? ExchangeRate = null);

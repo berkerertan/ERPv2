@@ -591,6 +591,15 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_AccountingMonthLocks_TenantAccountId_Year_Month
                     ON AccountingMonthLocks(TenantAccountId, Year, Month);
                 """);
+            var financeColumns = await dbContext.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('FinanceMovements')").ToListAsync();
+            foreach (var (column, sql) in new[]
+            {
+                ("Currency", "ALTER TABLE FinanceMovements ADD COLUMN Currency TEXT NOT NULL DEFAULT 'TRY'"),
+                ("OriginalAmount", "ALTER TABLE FinanceMovements ADD COLUMN OriginalAmount TEXT NULL"),
+                ("ExchangeRate", "ALTER TABLE FinanceMovements ADD COLUMN ExchangeRate TEXT NULL")
+            })
+                if (!financeColumns.Contains(column))
+                    await dbContext.Database.ExecuteSqlRawAsync(sql);
             var payableColumn = await dbContext.Database.SqlQueryRaw<int>(
                 "SELECT COUNT(*) AS Value FROM pragma_table_info('Invoices') WHERE name = 'PurchasePayableReconciled'").SingleAsync();
             if (payableColumn == 0)

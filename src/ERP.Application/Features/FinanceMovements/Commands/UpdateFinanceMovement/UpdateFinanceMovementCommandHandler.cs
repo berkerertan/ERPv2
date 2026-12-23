@@ -13,6 +13,7 @@ public sealed class UpdateFinanceMovementCommandHandler(
 {
     public async Task Handle(UpdateFinanceMovementCommand request, CancellationToken cancellationToken)
     {
+        var conversion = FinanceMovementCurrency.Convert(request.Amount, request.Currency, request.ExchangeRate);
         var movement = await financeMovementRepository.GetByIdAsync(request.FinanceMovementId, cancellationToken)
             ?? throw new NotFoundException("Finance movement not found.");
 
@@ -37,7 +38,7 @@ public sealed class UpdateFinanceMovementCommandHandler(
         }
 
         var oldDelta = CalculateDelta(movement.Type, movement.Amount);
-        var newDelta = CalculateDelta(request.Type, request.Amount);
+        var newDelta = CalculateDelta(request.Type, conversion.Amount);
 
         if (movement.CariAccountId == request.CariAccountId)
         {
@@ -57,7 +58,10 @@ public sealed class UpdateFinanceMovementCommandHandler(
 
         movement.CariAccountId = request.CariAccountId;
         movement.Type = request.Type;
-        movement.Amount = request.Amount;
+        movement.Amount = conversion.Amount;
+        movement.Currency = conversion.Currency;
+        movement.OriginalAmount = conversion.OriginalAmount;
+        movement.ExchangeRate = conversion.Rate;
         movement.Description = request.Description;
         movement.ReferenceNo = request.ReferenceNo;
 
