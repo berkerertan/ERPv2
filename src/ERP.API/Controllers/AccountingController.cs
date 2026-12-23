@@ -979,9 +979,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         if (tx.TenantAccountId != movement.TenantAccountId) return NotFound();
         if (tx.FinanceMovementId == movement.Id) return NoContent();
         if (tx.FinanceMovementId.HasValue) return Conflict("Kasa işlemi zaten eşleştirilmiş.");
-        if (!await dbContext.CashAccounts.AnyAsync(x => x.Id == tx.CashAccountId && x.Currency == "TRY", cancellationToken))
-            return BadRequest("Cari hareketler TL kasa hesaplarıyla eşleştirilebilir.");
-        if (movement.Currency != "TRY" || tx.Amount != movement.Amount || (tx.CariAccountId.HasValue && tx.CariAccountId != movement.CariAccountId) ||
+        var currency = await dbContext.CashAccounts.Where(x => x.Id == tx.CashAccountId && x.TenantAccountId == tx.TenantAccountId).Select(x => x.Currency).SingleOrDefaultAsync(cancellationToken);
+        if (currency != movement.Currency || tx.Amount != (movement.OriginalAmount ?? movement.Amount) || (tx.CariAccountId.HasValue && tx.CariAccountId != movement.CariAccountId) ||
             (tx.Type, movement.Type) is not ((CashTransactionType.Collection, FinanceMovementType.Collection) or
                 (CashTransactionType.Payment, FinanceMovementType.Payment)))
         {
@@ -1022,16 +1021,16 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
     {
         var tx = await dbContext.CashTransactions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == cashTransactionId, cancellationToken);
         if (tx is null) return NotFound();
-        if (tx.FinanceMovementId.HasValue || tx.Type is not (CashTransactionType.Collection or CashTransactionType.Payment) ||
-            !await dbContext.CashAccounts.AnyAsync(x => x.Id == tx.CashAccountId && x.Currency == "TRY", cancellationToken))
+        if (tx.FinanceMovementId.HasValue || tx.Type is not (CashTransactionType.Collection or CashTransactionType.Payment))
             return Ok(Array.Empty<object>());
 
+        var currency = await dbContext.CashAccounts.Where(x => x.Id == tx.CashAccountId && x.TenantAccountId == tx.TenantAccountId).Select(x => x.Currency).SingleOrDefaultAsync(cancellationToken);
         var type = tx.Type == CashTransactionType.Collection ? FinanceMovementType.Collection : FinanceMovementType.Payment;
         var candidates = await (
             from movement in dbContext.FinanceMovements.AsNoTracking()
             join cari in dbContext.CariAccounts on movement.CariAccountId equals cari.Id
             where movement.TenantAccountId == tx.TenantAccountId &&
-                movement.Currency == "TRY" && movement.Type == type && movement.Amount == tx.Amount &&
+                movement.Currency == currency && movement.Type == type && (movement.OriginalAmount ?? movement.Amount) == tx.Amount &&
                 (!tx.CariAccountId.HasValue || tx.CariAccountId == movement.CariAccountId) &&
                 !dbContext.BankTransactions.Any(x => x.FinanceMovementId == movement.Id) &&
                 !dbContext.CashTransactions.Any(x => x.FinanceMovementId == movement.Id) &&
@@ -1309,13 +1308,12 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         if (tx is null) return NotFound();
         if (tx.FinanceMovementId.HasValue || tx.Type is not (BankTransactionType.Collection or BankTransactionType.Payment))
             return Ok(Array.Empty<object>());
-        if (!await dbContext.BankAccounts.AnyAsync(x => x.Id == tx.BankAccountId && x.Currency == "TRY", cancellationToken))
-            return Ok(Array.Empty<object>());
+        var currency = await dbContext.BankAccounts.Where(x => x.Id == tx.BankAccountId && x.TenantAccountId == tx.TenantAccountId).Select(x => x.Currency).SingleOrDefaultAsync(cancellationToken);
         var type = tx.Type == BankTransactionType.Collection ? FinanceMovementType.Collection : FinanceMovementType.Payment;
         var candidates = await (
             from movement in dbContext.FinanceMovements.AsNoTracking()
             join cari in dbContext.CariAccounts on movement.CariAccountId equals cari.Id
-            where movement.Currency == "TRY" && movement.Type == type && movement.Amount == tx.Amount &&
+            where movement.TenantAccountId == tx.TenantAccountId && movement.Currency == currency && movement.Type == type && (movement.OriginalAmount ?? movement.Amount) == tx.Amount &&
                 (!tx.CariAccountId.HasValue || tx.CariAccountId == movement.CariAccountId) &&
                 !dbContext.BankTransactions.Any(x => x.FinanceMovementId == movement.Id) &&
                 !dbContext.CashTransactions.Any(x => x.FinanceMovementId == movement.Id)
@@ -1345,9 +1343,8 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
         if (tx.TenantAccountId != movement.TenantAccountId) return NotFound();
         if (tx.FinanceMovementId == movement.Id) return NoContent();
         if (tx.FinanceMovementId.HasValue) return Conflict("Banka işlemi zaten eşleştirilmiş.");
-        if (!await dbContext.BankAccounts.AnyAsync(x => x.Id == tx.BankAccountId && x.Currency == "TRY", cancellationToken))
-            return BadRequest("Cari hareketler TL banka hesaplarıyla eşleştirilebilir.");
-        if (movement.Currency != "TRY" || tx.Amount != movement.Amount ||
+        var currency = await dbContext.BankAccounts.Where(x => x.Id == tx.BankAccountId && x.TenantAccountId == tx.TenantAccountId).Select(x => x.Currency).SingleOrDefaultAsync(cancellationToken);
+        if (currency != movement.Currency || tx.Amount != (movement.OriginalAmount ?? movement.Amount) ||
             (tx.CariAccountId.HasValue && tx.CariAccountId != movement.CariAccountId) ||
             (tx.Type, movement.Type) is not ((BankTransactionType.Collection, FinanceMovementType.Collection) or
                 (BankTransactionType.Payment, FinanceMovementType.Payment)))
