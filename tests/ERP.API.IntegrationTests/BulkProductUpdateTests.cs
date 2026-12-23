@@ -430,6 +430,45 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(0m, await Balance());
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ForeignCollectionUpdatesTreasuryAndCariAndReversesBoth(int channel)
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        async Task<Guid> Create(string path, object body)
+        {
+            using var response = await client.PostAsJsonAsync(path, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var buyer = await Create("/api/cari-accounts", new { code = "FX-COL", name = "Döviz cari", type = 1 });
+        var treasury = channel == 1
+            ? await Create("/api/accounting/cash-accounts", new { code = "FX-CASH", name = "USD kasa", currency = "USD" })
+            : await Create("/api/accounting/bank-accounts", new { bankName = "USD banka", iban = "TR330006100519786457841326", currency = "USD" });
+        var kind = channel == 1 ? "cash" : "bank";
+        var request = new { cariAccountId = buyer, type = 1, amount = 100m, currency = "USD", exchangeRate = 32.125m, channel, treasuryAccountId = treasury };
+        const string path = "/api/accounting/collections-payments";
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, request with { currency = "EUR" })).StatusCode);
+        using var response = await client.PostAsJsonAsync(path, request);
+        response.EnsureSuccessStatusCode();
+        using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(-3212.50m, result.RootElement.GetProperty("cariBalance").GetDecimal());
+        Assert.Equal(100m, result.RootElement.GetProperty("treasuryBalance").GetDecimal());
+        var financeId = result.RootElement.GetProperty("financeMovementId").GetGuid();
+        var txId = result.RootElement.GetProperty(kind + "TransactionId").GetGuid();
+        using var movement = JsonDocument.Parse(await client.GetStringAsync("/api/finance-movements/" + financeId));
+        Assert.Equal(100m, movement.RootElement.GetProperty("originalAmount").GetDecimal());
+        Assert.Equal("USD", movement.RootElement.GetProperty("currency").GetString());
+        (await client.DeleteAsync("/api/accounting/" + kind + "-transactions/" + txId)).EnsureSuccessStatusCode();
+        using var account = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyer));
+        Assert.Equal(0m, account.RootElement.GetProperty("currentBalance").GetDecimal());
+        using var accounts = JsonDocument.Parse(await client.GetStringAsync("/api/accounting/" + kind + "-accounts"));
+        Assert.Equal(0m, accounts.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == treasury).GetProperty("balance").GetDecimal());
+    }
+
     [Fact]
     public async Task BankStatementMatchIsUniqueAndCanBeUndone()
     {

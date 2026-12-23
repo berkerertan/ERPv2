@@ -77,6 +77,8 @@ public sealed class CreateCollectionPaymentRequest
     public decimal Amount { get; init; }
     public string? Description { get; init; }
     public string? ReferenceNo { get; init; }
+    public string Currency { get; init; } = "TRY";
+    public decimal? ExchangeRate { get; init; }
     public TreasuryChannel Channel { get; init; }
     public Guid TreasuryAccountId { get; init; }
     public DateTime? TransactionDateUtc { get; init; }

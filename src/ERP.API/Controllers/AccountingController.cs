@@ -1,4 +1,5 @@
 using ERP.API.Common;
+using ERP.Application.Features.FinanceMovements;
 using ERP.Application.Abstractions.Security;
 using ERP.API.Contracts.Accounting;
 using ERP.Domain.Entities;
@@ -1553,27 +1554,17 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             return Conflict("Payment can only be used for supplier/both cari types.");
         }
 
+        var conversion = FinanceMovementCurrency.Convert(request.Amount, request.Currency, request.ExchangeRate);
         var movement = new FinanceMovement
         {
             TenantAccountId = cari.TenantAccountId,
             CariAccountId = cari.Id,
             Type = request.Type,
-            Amount = request.Amount,
+            Amount = conversion.Amount, Currency = conversion.Currency, OriginalAmount = conversion.OriginalAmount, ExchangeRate = conversion.Rate,
             MovementDateUtc = request.TransactionDateUtc ?? DateTime.UtcNow,
             Description = request.Description,
             ReferenceNo = request.ReferenceNo
         };
-
-        dbContext.FinanceMovements.Add(movement);
-
-        if (request.Type == FinanceMovementType.Collection)
-        {
-            cari.CurrentBalance -= request.Amount;
-        }
-        else
-        {
-            cari.CurrentBalance += request.Amount;
-        }
 
         Guid? cashTxId = null;
         Guid? bankTxId = null;
@@ -1588,7 +1579,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             {
                 return BadRequest("Cash account not found.");
             }
-            if (cashAccount.Currency != "TRY") return BadRequest("Cari tahsilat ve ödemeler TL hesaplarla gerçekleştirilmelidir.");
+            if (cashAccount.Currency != conversion.Currency) return BadRequest("Hesap para birimi ile işlem para birimi aynı olmalıdır.");
 
             var txType = request.Type == FinanceMovementType.Collection
                 ? CashTransactionType.Collection
@@ -1622,7 +1613,7 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             {
                 return BadRequest("Bank account not found.");
             }
-            if (bankAccount.Currency != "TRY") return BadRequest("Cari tahsilat ve ödemeler TL hesaplarla gerçekleştirilmelidir.");
+            if (bankAccount.Currency != conversion.Currency) return BadRequest("Hesap para birimi ile işlem para birimi aynı olmalıdır.");
 
             var txType = request.Type == FinanceMovementType.Collection
                 ? BankTransactionType.Collection
@@ -1646,6 +1637,17 @@ public sealed class AccountingController(ErpDbContext dbContext, ICurrentTenantS
             dbContext.BankTransactions.Add(tx);
             bankTxId = tx.Id;
             treasuryBalance = bankAccount.Balance;
+        }
+
+        dbContext.FinanceMovements.Add(movement);
+
+        if (request.Type == FinanceMovementType.Collection)
+        {
+            cari.CurrentBalance -= conversion.Amount;
+        }
+        else
+        {
+            cari.CurrentBalance += conversion.Amount;
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);

@@ -2,7 +2,7 @@ using ERP.Application.Common.Exceptions;
 
 namespace ERP.Application.Features.FinanceMovements;
 
-internal static class FinanceMovementCurrency
+public static class FinanceMovementCurrency
 {
     public static (string Currency, decimal Amount, decimal? OriginalAmount, decimal? Rate) Convert(decimal amount, string? currency, decimal? rate)
     {
