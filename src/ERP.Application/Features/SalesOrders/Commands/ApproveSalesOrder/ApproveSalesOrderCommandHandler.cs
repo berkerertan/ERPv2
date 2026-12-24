@@ -27,41 +27,56 @@ public sealed class ApproveSalesOrderCommandHandler(
             throw new ConflictException("Only draft sales orders can be approved.");
         }
 
-        var buyerBchCari = await cariAccountRepository.GetByIdAsync(order.CustomerCariAccountId, cancellationToken)
+        var buyerBchCari = await cariAccountRepository.LockForBalanceUpdateAsync(order.CustomerCariAccountId, cancellationToken)
             ?? throw new NotFoundException("Buyer/BCH cari account not found.");
 
-        var availableByProduct = new Dictionary<Guid, decimal>();
-        foreach (var group in order.Items.GroupBy(x => x.ProductId))
+        var picks = request.Picks ?? [];
+        var lots = picks.Count == 0 ? [] : await stockMovementRepository.LoadPicksAsync(
+            order, picks.Select(x => x.BalanceId).ToArray(), cancellationToken);
+        if (lots.Count != picks.Count) throw new ConflictException("Sipariş deposunda uygun raf veya lot bulunamadı.");
+        var quantities = picks.ToDictionary(x => x.BalanceId, x => x.Quantity);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(3));
+        foreach (var lot in lots)
         {
+            if (lot.ExpiryDate < today || lot.Balance.Quantity < quantities[lot.Balance.Id] ||
+                !order.Items.Any(x => x.ProductId == lot.ProductId))
+                throw new ConflictException("Lot tarihi, ürün veya raftaki miktar uygun değil.");
+        }
+
+        var availableByProduct = new Dictionary<Guid, decimal>();
+        var movements = new List<StockMovement>();
+        foreach (var group in order.Items.GroupBy(x => x.ProductId).OrderBy(x => x.Key))
+        {
+            var sources = lots.Where(x => x.ProductId == group.Key).OrderBy(x => x.ExpiryDate ?? DateOnly.MaxValue)
+                .ThenBy(x => x.Balance.Id).ToList();
+            var picked = sources.Sum(x => quantities[x.Balance.Id]);
+            var required = group.Sum(x => x.Quantity);
+            if (picked > required) throw new ConflictException("Toplanan miktar sipariş miktarını aşıyor.");
             var available = await stockMovementRepository.GetAvailableQuantityAsync(
-                order.WarehouseId,
-                group.Key, order.Id,
-                cancellationToken);
-
-            availableByProduct[group.Key] = available;
-
-            if (available < group.Sum(x => x.Quantity))
-            {
+                order.WarehouseId, group.Key, order.Id, cancellationToken);
+            availableByProduct[group.Key] = available + picked;
+            if (available + picked < required ||
+                (picked > 0 && await stockMovementRepository.GetCurrentQuantityAsync(order.WarehouseId, group.Key, cancellationToken) < required))
                 throw new ConflictException($"Insufficient stock for product {group.Key}.");
+
+            foreach (var item in group)
+            {
+                var remaining = item.Quantity;
+                foreach (var source in sources)
+                {
+                    if (remaining == 0) break;
+                    var quantity = Math.Min(remaining, quantities[source.Balance.Id]);
+                    if (quantity == 0) continue;
+                    quantities[source.Balance.Id] -= quantity;
+                    source.Balance.Quantity -= quantity;
+                    source.Balance.UpdatedAtUtc = DateTime.UtcNow;
+                    remaining -= quantity;
+                    movements.Add(CreateMovement(order, item, quantity, source.Balance));
+                }
+                if (remaining > 0) movements.Add(CreateMovement(order, item, remaining, null));
             }
         }
-
-        foreach (var item in order.Items)
-        {
-            var movement = new StockMovement
-            {
-                WarehouseId = order.WarehouseId,
-                ProductId = item.ProductId,
-                Type = StockMovementType.Out,
-                Reason = StockMovementReason.SalesApproval,
-                Quantity = item.Quantity,
-                UnitPrice = item.UnitPrice,
-                ReferenceNo = order.OrderNo,
-                MovementDateUtc = DateTime.UtcNow
-            };
-
-            await stockMovementRepository.AddAsync(movement, cancellationToken);
-        }
+        await stockMovementRepository.AddRangeAsync(movements, cancellationToken);
 
         var total = order.Items.Sum(x => x.Quantity * x.UnitPrice);
         buyerBchCari.CurrentBalance += total;
@@ -126,6 +141,22 @@ public sealed class ApproveSalesOrderCommandHandler(
                 cancellationToken);
         }
     }
+
+    private static StockMovement CreateMovement(SalesOrder order, SalesOrderItem item, decimal quantity, WarehouseLotBalance? source) =>
+        new()
+        {
+            TenantAccountId = order.TenantAccountId,
+            WarehouseId = order.WarehouseId,
+            ProductId = item.ProductId,
+            WarehouseLocationId = source?.WarehouseLocationId,
+            StockLotId = source?.StockLotId,
+            Type = StockMovementType.Out,
+            Reason = StockMovementReason.SalesApproval,
+            Quantity = quantity,
+            UnitPrice = item.UnitPrice,
+            ReferenceNo = order.OrderNo,
+            MovementDateUtc = DateTime.UtcNow
+        };
 
     private static string? NormalizeText(string? value, int maxLength)
     {

@@ -116,19 +116,51 @@ public sealed class SalesOrdersController(IMediator mediator, ErpDbContext dbCon
         return NoContent();
     }
 
-    [HttpPost("{id:guid}/approve")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public async Task<IActionResult> Approve(Guid id, CancellationToken cancellationToken)
+    [HttpGet("{id:guid}/picking")]
+    public async Task<IActionResult> Picking(Guid id, CancellationToken token)
     {
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
-        await dbContext.SalesOrders.Where(x => x.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.StockReserved, x => x.StockReserved), cancellationToken);
-        await mediator.Send(
-            new ApproveSalesOrderCommand(
-                id,
-                GetCurrentUserId(),
-                User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name),
-            cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        var order = await dbContext.SalesOrders.AsNoTracking().Include(x => x.Items)
+            .SingleOrDefaultAsync(x => x.Id == id, token);
+        if (order is null) return NotFound();
+        if (order.Status != OrderStatus.Draft) return Conflict("Sipariş taslak durumunda olmalıdır.");
+        var products = order.Items.Select(x => x.ProductId).Distinct().ToArray();
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(3));
+        var rows = await (from balance in dbContext.WarehouseLotBalances.AsNoTracking()
+            join location in dbContext.WarehouseLocations on balance.WarehouseLocationId equals location.Id
+            join lot in dbContext.StockLots on balance.StockLotId equals lot.Id
+            join product in dbContext.Products on lot.ProductId equals product.Id
+            where location.WarehouseId == order.WarehouseId && location.IsActive && products.Contains(lot.ProductId) &&
+                balance.TenantAccountId == order.TenantAccountId && location.TenantAccountId == order.TenantAccountId &&
+                lot.TenantAccountId == order.TenantAccountId && product.TenantAccountId == order.TenantAccountId &&
+                (lot.ExpiryDate == null || lot.ExpiryDate >= today) && balance.Quantity > 0
+            orderby lot.ExpiryDate ?? DateOnly.MaxValue, location.Code, lot.LotNo
+            select new { BalanceId = balance.Id, lot.ProductId, ProductName = product.Name, LocationCode = location.Code,
+                lot.LotNo, lot.ExpiryDate, balance.Quantity }).ToListAsync(token);
+        return Ok(rows);
+    }
+
+    [HttpPost("{id:guid}/approve")]
+    public Task<IActionResult> Approve(Guid id, CancellationToken cancellationToken) =>
+        ApproveOrder(id, null, cancellationToken);
+
+    [HttpPost("{id:guid}/approve-with-picks")]
+    public async Task<IActionResult> ApproveWithPicks(Guid id, [FromBody] List<SalesPick> picks, CancellationToken token)
+    {
+        if (picks.Count == 0 || picks.Any(x => x is null || x.BalanceId == Guid.Empty || x.Quantity <= 0 ||
+            x.Quantity >= 1_000_000_000_000_000m || decimal.Round(x.Quantity, 3) != x.Quantity) ||
+            picks.DistinctBy(x => x.BalanceId).Count() != picks.Count)
+            return BadRequest("Her raf ve lot için tek bir pozitif toplama miktarı girin.");
+        return await ApproveOrder(id, picks, token);
+    }
+
+    private async Task<IActionResult> ApproveOrder(Guid id, IReadOnlyList<SalesPick>? picks, CancellationToken token)
+    {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        await dbContext.SalesOrders.Where(x => x.Id == id)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.StockReserved, x => x.StockReserved), token);
+        await mediator.Send(new ApproveSalesOrderCommand(id, GetCurrentUserId(),
+            User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name, picks), token);
+        await transaction.CommitAsync(token);
         return NoContent();
     }
 

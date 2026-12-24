@@ -34,6 +34,19 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<LotPick>> LoadPicksAsync(SalesOrder order, IReadOnlyList<Guid> balanceIds, CancellationToken token)
+    {
+        await _dbContext.Warehouses.Where(x => x.Id == order.WarehouseId && x.TenantAccountId == order.TenantAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Code, x => x.Code), token);
+        return await (from balance in _dbContext.WarehouseLotBalances
+            join location in _dbContext.WarehouseLocations on balance.WarehouseLocationId equals location.Id
+            join lot in _dbContext.StockLots on balance.StockLotId equals lot.Id
+            where balanceIds.Contains(balance.Id) && location.WarehouseId == order.WarehouseId && location.IsActive &&
+                balance.TenantAccountId == order.TenantAccountId && location.TenantAccountId == order.TenantAccountId &&
+                lot.TenantAccountId == order.TenantAccountId
+            select new LotPick(balance, lot.ProductId, lot.ExpiryDate)).ToListAsync(token);
+    }
+
     public async Task<decimal> GetAvailableQuantityAsync(Guid warehouseId, Guid productId, Guid? excludedSalesOrderId, CancellationToken cancellationToken = default)
     {
         var physical = await GetCurrentQuantityAsync(warehouseId, productId, cancellationToken);
