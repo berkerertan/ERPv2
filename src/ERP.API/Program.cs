@@ -575,6 +575,24 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     """);
             }
             await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS WarehouseLocations (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    WarehouseId TEXT NOT NULL REFERENCES Warehouses(Id), Code TEXT NOT NULL, Name TEXT NOT NULL, IsActive INTEGER NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_WarehouseLocations_TenantAccountId_WarehouseId_Code ON WarehouseLocations(TenantAccountId, WarehouseId, Code);
+                CREATE TABLE IF NOT EXISTS StockLots (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    ProductId TEXT NOT NULL REFERENCES Products(Id), LotNo TEXT NOT NULL, ManufactureDate TEXT, ExpiryDate TEXT,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_StockLots_TenantAccountId_ProductId_LotNo ON StockLots(TenantAccountId, ProductId, LotNo);
+                CREATE TABLE IF NOT EXISTS WarehouseLotBalances (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    WarehouseLocationId TEXT NOT NULL REFERENCES WarehouseLocations(Id), StockLotId TEXT NOT NULL REFERENCES StockLots(Id), Quantity TEXT NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_WarehouseLotBalances_TenantAccountId_WarehouseLocationId_StockLotId ON WarehouseLotBalances(TenantAccountId, WarehouseLocationId, StockLotId);
                 CREATE TABLE IF NOT EXISTS CariOpenItems (
                     Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
                     CariAccountId TEXT NOT NULL REFERENCES CariAccounts(Id), SettlementType INTEGER NOT NULL,
@@ -635,6 +653,16 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
             await dbContext.Database.ExecuteSqlRawAsync("""
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_CariOpenItemSettlements_JournalEntryId ON CariOpenItemSettlements(JournalEntryId)
                     WHERE JournalEntryId IS NOT NULL
+                """);
+            var movementColumns = await dbContext.Database.SqlQueryRaw<string>(
+                "SELECT name AS Value FROM pragma_table_info('StockMovements')").ToListAsync();
+            if (!movementColumns.Contains("WarehouseLocationId"))
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE StockMovements ADD COLUMN WarehouseLocationId TEXT NULL REFERENCES WarehouseLocations(Id)");
+            if (!movementColumns.Contains("StockLotId"))
+                await dbContext.Database.ExecuteSqlRawAsync("ALTER TABLE StockMovements ADD COLUMN StockLotId TEXT NULL REFERENCES StockLots(Id)");
+            await dbContext.Database.ExecuteSqlRawAsync("""
+                CREATE INDEX IF NOT EXISTS IX_StockMovements_WarehouseLocationId ON StockMovements(WarehouseLocationId);
+                CREATE INDEX IF NOT EXISTS IX_StockMovements_StockLotId ON StockMovements(StockLotId);
                 """);
             var reservedColumn = await dbContext.Database.SqlQueryRaw<int>(
                 "SELECT COUNT(*) AS Value FROM pragma_table_info('SalesOrders') WHERE name = 'StockReserved'").SingleAsync();

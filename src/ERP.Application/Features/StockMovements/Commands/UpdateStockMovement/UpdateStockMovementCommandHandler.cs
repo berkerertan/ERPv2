@@ -15,6 +15,8 @@ public sealed class UpdateStockMovementCommandHandler(
     {
         var movement = await stockMovementRepository.GetByIdAsync(request.StockMovementId, cancellationToken)
             ?? throw new NotFoundException("Stock movement not found.");
+        if (movement.StockLotId.HasValue || movement.WarehouseLocationId.HasValue)
+            throw new ConflictException("Raf ve lot çıkışı doğrudan değiştirilemez veya silinemez.");
         if (movement.TransferRequestId.HasValue) throw new ConflictException("Transfer hareketi tek başına değiştirilemez.");
         if (movement.PurchaseReceiptId.HasValue) throw new ConflictException("Mal kabulü hareketi tek başına değiştirilemez.");
         if (movement.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt or StockMovementReason.ProductionWaste ||
@@ -76,6 +78,13 @@ public sealed class UpdateStockMovementCommandHandler(
             {
                 throw new ConflictException("Insufficient stock quantity.");
             }
+        }
+
+        if (movement.Type == StockMovementType.In && (request.Type != StockMovementType.In || request.WarehouseId != movement.WarehouseId || request.ProductId != movement.ProductId || request.Quantity < movement.Quantity))
+        {
+            var reduction = request.Type == StockMovementType.In && request.WarehouseId == movement.WarehouseId && request.ProductId == movement.ProductId ? movement.Quantity - request.Quantity : movement.Quantity;
+            var available = await stockMovementRepository.GetAvailableQuantityAsync(movement.WarehouseId, movement.ProductId, null, cancellationToken);
+            if (available < reduction) throw new ConflictException("Ayrılmış stok nedeniyle giriş miktarı azaltılamaz.");
         }
 
         movement.WarehouseId = request.WarehouseId;

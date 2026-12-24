@@ -1,4 +1,4 @@
-﻿using ERP.Domain.Common;
+using ERP.Domain.Common;
 using ERP.Domain.Enums;
 
 namespace ERP.Domain.Entities;
@@ -10,6 +10,8 @@ public sealed class StockMovement : TenantOwnedEntity
     public Guid? ReversesTransferId { get; set; }
     public Guid? PurchaseOrderItemId { get; set; }
     public Guid? PurchaseReceiptId { get; set; }
+    public Guid? WarehouseLocationId { get; set; }
+    public Guid? StockLotId { get; set; }
     public Guid WarehouseId { get; set; }
     public Guid ProductId { get; set; }
     public StockMovementType Type { get; set; }

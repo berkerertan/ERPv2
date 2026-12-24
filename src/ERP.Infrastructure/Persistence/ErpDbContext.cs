@@ -39,6 +39,9 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
     public DbSet<CariDebtItem> CariDebtItems => Set<CariDebtItem>();
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<Branch> Branches => Set<Branch>();
+    public DbSet<WarehouseLocation> WarehouseLocations => Set<WarehouseLocation>();
+    public DbSet<StockLot> StockLots => Set<StockLot>();
+    public DbSet<WarehouseLotBalance> WarehouseLotBalances => Set<WarehouseLotBalance>();
     public DbSet<Warehouse> Warehouses => Set<Warehouse>();
     public DbSet<Product> Products => Set<Product>();
     public DbSet<ProductionRecipe> ProductionRecipes => Set<ProductionRecipe>();
@@ -521,6 +524,32 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
             ConfigureTenantEntity(builder);
         });
 
+        modelBuilder.Entity<WarehouseLocation>(builder =>
+        {
+            builder.ToTable("WarehouseLocations");
+            builder.Property(x => x.Code).HasMaxLength(60).IsRequired();
+            builder.Property(x => x.Name).HasMaxLength(150).IsRequired();
+            builder.HasIndex(x => new { x.TenantAccountId, x.WarehouseId, x.Code }).IsUnique();
+            builder.HasOne<Warehouse>().WithMany().HasForeignKey(x => x.WarehouseId).OnDelete(DeleteBehavior.Restrict);
+            ConfigureTenantEntity(builder);
+        });
+        modelBuilder.Entity<StockLot>(builder =>
+        {
+            builder.ToTable("StockLots");
+            builder.Property(x => x.LotNo).HasMaxLength(100).IsRequired();
+            builder.HasIndex(x => new { x.TenantAccountId, x.ProductId, x.LotNo }).IsUnique();
+            builder.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+            ConfigureTenantEntity(builder);
+        });
+        modelBuilder.Entity<WarehouseLotBalance>(builder =>
+        {
+            builder.ToTable("WarehouseLotBalances");
+            builder.Property(x => x.Quantity).HasPrecision(18, 3);
+            builder.HasIndex(x => new { x.TenantAccountId, x.WarehouseLocationId, x.StockLotId }).IsUnique();
+            builder.HasOne<WarehouseLocation>().WithMany().HasForeignKey(x => x.WarehouseLocationId).OnDelete(DeleteBehavior.Restrict);
+            builder.HasOne<StockLot>().WithMany().HasForeignKey(x => x.StockLotId).OnDelete(DeleteBehavior.Restrict);
+            ConfigureTenantEntity(builder);
+        });
         modelBuilder.Entity<Warehouse>(builder =>
         {
             builder.ToTable("Warehouses");
@@ -681,6 +710,8 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<StockMovement>(builder =>
         {
             builder.ToTable("StockMovements");
+            builder.HasOne<WarehouseLocation>().WithMany().HasForeignKey(x => x.WarehouseLocationId).OnDelete(DeleteBehavior.Restrict);
+            builder.HasOne<StockLot>().WithMany().HasForeignKey(x => x.StockLotId).OnDelete(DeleteBehavior.Restrict);
             builder.HasIndex(x => new { x.TenantAccountId, x.WarehouseId, x.ProductId, x.MovementDateUtc });
             builder.HasIndex(x => x.InventoryCountSessionId);
             builder.HasIndex(x => new { x.TenantAccountId, x.TransferRequestId, x.Reason })

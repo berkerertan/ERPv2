@@ -659,6 +659,47 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         (await client.DeleteAsync(settlementPath)).EnsureSuccessStatusCode();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WarehouseLotPlacementAndIssuePreservePhysicalStock(bool useSqlite)
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: useSqlite);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var warehouse = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var product = await CreateProductAsync(client, "LOT-1", "Lotlu ürün");
+        var path = $"/api/warehouses/{warehouse}/locations";
+        async Task<Guid> Create(string url, object body)
+        {
+            using var response = await client.PostAsJsonAsync(url, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var stock = new { warehouseId = warehouse, productId = product, type = 1, quantity = 10m, unitPrice = 20m };
+        var input = await Create("/api/stock-movements", stock);
+        var first = await Create(path, new { code = "A1", name = "İlk raf" });
+        var second = await Create(path, new { code = "A2", name = "İkinci raf" });
+        var lot = await Create(path + "/lots", new { productId = product, lotNo = "L1" });
+        var placement = new { lotId = lot, targetLocationId = first, quantity = 8m };
+        (await client.PostAsJsonAsync(path + "/placements", placement)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path + "/placements", placement)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync("/api/stock-movements/" + input)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/api/stock-movements", stock with { type = 2, quantity = 3m })).StatusCode);
+        (await client.PostAsJsonAsync(path + "/placements", new { lotId = lot, sourceLocationId = first, targetLocationId = second, quantity = 4m })).EnsureSuccessStatusCode();
+        var issue = await Create(path + "/issues", new { locationId = second, lotId = lot, quantity = 3m });
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.DeleteAsync("/api/stock-movements/" + issue)).StatusCode);
+        using var rows = JsonDocument.Parse(await client.GetStringAsync(path + "/balances"));
+        Assert.Equal(5m, rows.RootElement.EnumerateArray().Sum(x => x.GetProperty("quantity").GetDecimal()));
+        using var balances = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.Equal(7m, balances.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == product).GetProperty("balance").GetDecimal());
+        using var history = JsonDocument.Parse(await client.GetStringAsync(path + "/issues"));
+        Assert.Equal("A2", Assert.Single(history.RootElement.EnumerateArray()).GetProperty("locationCode").GetString());
+        using var other = factory.CreateClient();
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.GetAsync(path + "/balances")).StatusCode);
+    }
+
     [Fact]
     public async Task SalesReservationProtectsAvailableStockAndIsConsumedOnApproval()
     {

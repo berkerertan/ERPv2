@@ -321,9 +321,11 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
 
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> Delete(Guid id, [FromServices] ErpDbContext dbContext, CancellationToken cancellationToken)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         await mediator.Send(new DeleteStockMovementCommand(id), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
