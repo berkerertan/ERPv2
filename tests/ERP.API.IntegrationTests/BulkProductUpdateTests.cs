@@ -754,6 +754,48 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task ConcurrentReservationsCannotOversellTheSameStock()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var warehouse = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var product = await CreateProductAsync(client, "RES-RACE", "Ortak stok");
+        using var buyerResponse = await client.PostAsJsonAsync("/api/cari-accounts", new { code = "RES-RACE", name = "Alıcı", type = 1 });
+        buyerResponse.EnsureSuccessStatusCode();
+        var buyer = await DeserializeGuidAsync(buyerResponse);
+        (await client.PostAsJsonAsync("/api/stock-movements", new { warehouseId = warehouse, productId = product,
+            type = 1, quantity = 10m, unitPrice = 20m })).EnsureSuccessStatusCode();
+        var ids = new List<Guid>();
+        for (var index = 0; index < 16; index++)
+        {
+            using var response = await client.PostAsJsonAsync("/api/sales-orders", new {
+                orderNo = $"RES-RACE-{index}", warehouseId = warehouse, customerCariAccountId = buyer,
+                items = new[] { new { productId = product, quantity = 2m, unitPrice = 20m } }
+            });
+            response.EnsureSuccessStatusCode();
+            ids.Add(await DeserializeGuidAsync(response));
+        }
+
+        var elapsed = new System.Collections.Concurrent.ConcurrentBag<double>();
+        var results = await Task.WhenAll(ids.Select(async id =>
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            using var response = await client.PutAsJsonAsync($"/api/sales-orders/{id}/reservation", new { });
+            elapsed.Add(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            return response.StatusCode;
+        }));
+        output.WriteLine($"16 requests, p95 {elapsed.Order().ElementAt(15):F1} ms, statuses {string.Join(", ", results)}");
+        Assert.Equal(5, results.Count(x => x == System.Net.HttpStatusCode.NoContent));
+        Assert.Equal(11, results.Count(x => x == System.Net.HttpStatusCode.Conflict));
+        using var orders = JsonDocument.Parse(await client.GetStringAsync("/api/sales-orders"));
+        Assert.Equal(5, orders.RootElement.EnumerateArray().Count(x =>
+            ids.Contains(x.GetProperty("id").GetGuid()) && x.GetProperty("stockReserved").GetBoolean()));
+        using var balances = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.Equal(10m, balances.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == product).GetProperty("balance").GetDecimal());
+    }
+
+    [Fact]
     public async Task SalesReservationProtectsAvailableStockAndIsConsumedOnApproval()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);

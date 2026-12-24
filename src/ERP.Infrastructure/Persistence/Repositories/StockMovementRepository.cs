@@ -36,8 +36,6 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
 
     public async Task<IReadOnlyList<LotPick>> LoadPicksAsync(SalesOrder order, IReadOnlyList<Guid> balanceIds, CancellationToken token)
     {
-        await _dbContext.Warehouses.Where(x => x.Id == order.WarehouseId && x.TenantAccountId == order.TenantAccountId)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Code, x => x.Code), token);
         return await (from balance in _dbContext.WarehouseLotBalances
             join location in _dbContext.WarehouseLocations on balance.WarehouseLocationId equals location.Id
             join lot in _dbContext.StockLots on balance.StockLotId equals lot.Id

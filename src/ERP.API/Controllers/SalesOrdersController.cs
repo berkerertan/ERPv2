@@ -85,25 +85,22 @@ public sealed class SalesOrdersController(IMediator mediator, ErpDbContext dbCon
     }
 
     [HttpPut("{id:guid}/reservation")]
-    public async Task<IActionResult> Reserve(Guid id, CancellationToken token)
-    {
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
-        await dbContext.SalesOrders.Where(x => x.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.StockReserved, x => x.StockReserved), token);
-        var order = await dbContext.SalesOrders.Include(x => x.Items).SingleOrDefaultAsync(x => x.Id == id, token);
-        if (order is null) return NotFound();
-        if (order.Status != OrderStatus.Draft) return Conflict("Yalnız taslak siparişler rezerve edilebilir.");
-        if (order.StockReserved) return NoContent();
-        foreach (var group in order.Items.GroupBy(x => x.ProductId).OrderBy(g => g.Key))
+    public Task<IActionResult> Reserve(Guid id, CancellationToken token) =>
+        WithWarehouseLock(id, async order =>
         {
-            var quantity = await stock.GetAvailableQuantityAsync(order.WarehouseId, group.Key, order.Id, token);
-            if (quantity < group.Sum(x => x.Quantity))
-                return Conflict("Sipariş rezervasyonu için kullanılabilir stok yetersiz.");
-        }
-        order.StockReserved = true;
-        await dbContext.SaveChangesAsync(token);
-        await transaction.CommitAsync(token);
-        return NoContent();
-    }
+            if (order.Status != OrderStatus.Draft) return Conflict("Yalnız taslak siparişler rezerve edilebilir.");
+            if (order.StockReserved) return NoContent();
+            await dbContext.Entry(order).Collection(x => x.Items).LoadAsync(token);
+            foreach (var group in order.Items.GroupBy(x => x.ProductId).OrderBy(g => g.Key))
+            {
+                var quantity = await stock.GetAvailableQuantityAsync(order.WarehouseId, group.Key, order.Id, token);
+                if (quantity < group.Sum(x => x.Quantity))
+                    return Conflict("Sipariş rezervasyonu için kullanılabilir stok yetersiz.");
+            }
+            order.StockReserved = true;
+            await dbContext.SaveChangesAsync(token);
+            return NoContent();
+        }, token);
 
     [HttpDelete("{id:guid}/reservation")]
     public async Task<IActionResult> Release(Guid id, CancellationToken token)
@@ -153,15 +150,40 @@ public sealed class SalesOrdersController(IMediator mediator, ErpDbContext dbCon
         return await ApproveOrder(id, picks, token);
     }
 
-    private async Task<IActionResult> ApproveOrder(Guid id, IReadOnlyList<SalesPick>? picks, CancellationToken token)
+    private Task<IActionResult> ApproveOrder(Guid id, IReadOnlyList<SalesPick>? picks, CancellationToken token) =>
+        WithWarehouseLock(id, async order =>
+        {
+            await mediator.Send(new ApproveSalesOrderCommand(order.Id, GetCurrentUserId(),
+                User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name, picks), token);
+            return NoContent();
+        }, token);
+
+    private async Task<IActionResult> WithWarehouseLock(Guid id, Func<ERP.Domain.Entities.SalesOrder, Task<IActionResult>> operation,
+        CancellationToken token)
     {
+        // Resolve the warehouse before taking any order lock, then verify it under the transaction.
+        var warehouseId = await dbContext.SalesOrders.Where(x => x.Id == id)
+            .Select(x => (Guid?)x.WarehouseId).SingleOrDefaultAsync(token);
+        if (warehouseId is null) return NotFound();
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
-        await dbContext.SalesOrders.Where(x => x.Id == id)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.StockReserved, x => x.StockReserved), token);
-        await mediator.Send(new ApproveSalesOrderCommand(id, GetCurrentUserId(),
-            User.FindFirstValue(ClaimTypes.Name) ?? User.Identity?.Name, picks), token);
-        await transaction.CommitAsync(token);
-        return NoContent();
+        try
+        {
+            if (await dbContext.Warehouses.Where(x => x.Id == warehouseId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Code, x => x.Code), token) == 0)
+                return NotFound();
+            await dbContext.SalesOrders.Where(x => x.Id == id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.StockReserved, x => x.StockReserved), token);
+            var order = await dbContext.SalesOrders.SingleOrDefaultAsync(x => x.Id == id, token);
+            if (order is null) return NotFound();
+            if (order.WarehouseId != warehouseId) return Conflict("Sipariş deposu değişti. Siparişi yenileyin.");
+            var result = await operation(order);
+            if (result is NoContentResult) await transaction.CommitAsync(token);
+            return result;
+        }
+        catch (Exception ex) when (ex.GetBaseException() is Microsoft.Data.SqlClient.SqlException { Number: 1205 })
+        {
+            return Conflict("Stok eşzamanlı değişti. Siparişi yenileyip tekrar deneyin.");
+        }
     }
 
     [HttpPost("{id:guid}/reject")]
