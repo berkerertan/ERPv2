@@ -3880,7 +3880,13 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<Guid?>("ReturnItemId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid?>("ReversesTransferId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("SalesOrderItemId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid?>("StockLotId")
@@ -3915,6 +3921,10 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("ProductId");
 
                     b.HasIndex("PurchaseOrderItemId");
+
+                    b.HasIndex("ReturnItemId");
+
+                    b.HasIndex("SalesOrderItemId");
 
                     b.HasIndex("StockLotId");
 
@@ -4709,6 +4719,9 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("SalesOrderItemId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("SourceMovementId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("TenantAccountId")
                         .HasColumnType("uniqueidentifier");
 
@@ -4727,6 +4740,8 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasIndex("ProductId");
 
                     b.HasIndex("SalesOrderItemId");
+
+                    b.HasIndex("SourceMovementId");
 
                     b.HasIndex("TenantAccountId");
 
@@ -5658,6 +5673,16 @@ namespace ERP.Infrastructure.Persistence.Migrations
                         .HasForeignKey("PurchaseOrderItemId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("ERP.Domain.Entities.ReturnItem", null)
+                        .WithMany()
+                        .HasForeignKey("ReturnItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("ERP.Domain.Entities.SalesOrderItem", null)
+                        .WithMany()
+                        .HasForeignKey("SalesOrderItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("ERP.Domain.Entities.StockLot", null)
                         .WithMany()
                         .HasForeignKey("StockLotId")
@@ -5883,6 +5908,11 @@ namespace ERP.Infrastructure.Persistence.Migrations
                     b.HasOne("ERP.Domain.Entities.SalesOrderItem", null)
                         .WithMany()
                         .HasForeignKey("SalesOrderItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("ERP.Domain.Entities.StockMovement", null)
+                        .WithMany()
+                        .HasForeignKey("SourceMovementId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("ERP.Domain.Entities.TenantAccount", null)

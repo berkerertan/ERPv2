@@ -711,6 +711,8 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<StockMovement>(builder =>
         {
             builder.ToTable("StockMovements");
+            builder.HasOne<SalesOrderItem>().WithMany().HasForeignKey(x => x.SalesOrderItemId).OnDelete(DeleteBehavior.Restrict);
+            builder.HasOne<ReturnItem>().WithMany().HasForeignKey(x => x.ReturnItemId).OnDelete(DeleteBehavior.Restrict);
             builder.HasOne<WarehouseLocation>().WithMany().HasForeignKey(x => x.WarehouseLocationId).OnDelete(DeleteBehavior.Restrict);
             builder.HasOne<StockLot>().WithMany().HasForeignKey(x => x.StockLotId).OnDelete(DeleteBehavior.Restrict);
             builder.HasIndex(x => new { x.TenantAccountId, x.WarehouseId, x.ProductId, x.MovementDateUtc });
@@ -1201,6 +1203,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
         modelBuilder.Entity<WaybillItem>(builder =>
         {
             builder.ToTable("WaybillItems");
+            builder.HasOne<StockMovement>().WithMany().HasForeignKey(x => x.SourceMovementId).OnDelete(DeleteBehavior.Restrict);
             builder.HasOne<SalesOrderItem>().WithMany().HasForeignKey(x => x.SalesOrderItemId).OnDelete(DeleteBehavior.Restrict);
             builder.Property(x => x.Quantity).HasPrecision(18, 4);
             builder.Property(x => x.UnitPrice).HasPrecision(18, 2);

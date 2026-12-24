@@ -807,6 +807,57 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(1m, stock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == product).GetProperty("balance").GetDecimal());
         using var account = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyer));
         Assert.Equal(180m, account.RootElement.GetProperty("currentBalance").GetDecimal());
+
+        var shipping = $"/api/sales-orders/{order}/shipments";
+        using var initial = JsonDocument.Parse(await client.GetStringAsync(shipping));
+        var line = initial.RootElement[0];
+        var orderLineId = line.GetProperty("orderLineId").GetGuid();
+        var sources = line.GetProperty("sources").EnumerateArray().ToArray();
+        Assert.Equal(3, sources.Length);
+        var secondLot = sources.Single(x => x.GetProperty("lotNo").GetString() == "L2");
+        var sourceMovementId = secondLot.GetProperty("movementId").GetGuid();
+        var shipmentId = Guid.NewGuid();
+        Task<HttpResponseMessage> Ship(Guid id, decimal quantity, Guid? source = null) =>
+            client.PostAsJsonAsync(shipping, new { requestId = id, lines = new[] { new { orderLineId, quantity, sourceMovementId = source } } });
+        using var selected = await Ship(shipmentId, 1, sourceMovementId);
+        Assert.Equal(System.Net.HttpStatusCode.Created, selected.StatusCode);
+        using var excess = await Ship(Guid.NewGuid(), secondLot.GetProperty("quantity").GetDecimal(), sourceMovementId);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, excess.StatusCode);
+        using var wrongSource = await Ship(Guid.NewGuid(), 1, Guid.NewGuid());
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, wrongSource.StatusCode);
+        var rest = Guid.NewGuid();
+        using var split = await Ship(rest, 5);
+        Assert.Equal(System.Net.HttpStatusCode.Created, split.StatusCode);
+        using var retry = await Ship(rest, 5);
+        Assert.Equal(System.Net.HttpStatusCode.OK, retry.StatusCode);
+        using var documents = JsonDocument.Parse(await client.GetStringAsync(shipping + "/documents"));
+        var docs = documents.RootElement.EnumerateArray().ToDictionary(x => x.GetProperty("id").GetGuid());
+        Assert.Equal(3, docs[rest].GetProperty("lines").GetArrayLength());
+        using var invoiceResponse = await client.PostAsJsonAsync($"/api/invoices/from-sales-order/{order}?waybillId={rest}", new { invoiceType = 2 });
+        invoiceResponse.EnsureSuccessStatusCode();
+        using var invoice = JsonDocument.Parse(await invoiceResponse.Content.ReadAsStringAsync());
+        Assert.Equal(100m, invoice.RootElement.GetProperty("grandTotal").GetDecimal());
+        var invoiceId = invoice.RootElement.GetProperty("id").GetGuid();
+        using var invoiceItems = JsonDocument.Parse(await client.GetStringAsync($"/api/invoices/{invoiceId}/items"));
+        Assert.Equal(5m, Assert.Single(invoiceItems.RootElement.EnumerateArray()).GetProperty("quantity").GetDecimal());
+        var sent = docs[shipmentId].GetProperty("lines")[0];
+        Assert.Equal(sourceMovementId, sent.GetProperty("sourceMovementId").GetGuid());
+        (await client.PostAsync($"/api/waybills/{shipmentId}/deliver", null)).EnsureSuccessStatusCode();
+        var returnKey = Guid.NewGuid();
+        var returnPath = $"/api/returns/from-shipment-line/{sent.GetProperty("id").GetGuid()}";
+        using var received = await client.PostAsJsonAsync(returnPath, new { requestId = returnKey, quantity = 1 });
+        Assert.Equal(System.Net.HttpStatusCode.Created, received.StatusCode);
+        using var duplicate = await client.PostAsJsonAsync(returnPath, new { requestId = returnKey, quantity = 1 });
+        Assert.Equal(System.Net.HttpStatusCode.OK, duplicate.StatusCode);
+        using var restored = JsonDocument.Parse(await client.GetStringAsync(path + "/balances"));
+        var shelfRows = restored.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(2m, shelfRows.Sum(x => x.GetProperty("quantity").GetDecimal()));
+        Assert.Equal(4m - secondLot.GetProperty("quantity").GetDecimal(), shelfRows.Single(x =>
+            x.GetProperty("lotNo").GetString() == "L2").GetProperty("quantity").GetDecimal());
+        using var finalStock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.Equal(2m, finalStock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == product).GetProperty("balance").GetDecimal());
+        using var finalAccount = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyer));
+        Assert.Equal(160m, finalAccount.RootElement.GetProperty("currentBalance").GetDecimal());
     }
 
     [Fact]

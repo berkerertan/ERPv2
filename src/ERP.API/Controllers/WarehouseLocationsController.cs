@@ -97,7 +97,8 @@ public sealed class WarehouseLocationsController(ErpDbContext db, IStockMovement
         var rows = from movement in db.StockMovements.AsNoTracking()
             join location in db.WarehouseLocations on movement.WarehouseLocationId equals location.Id
             join lot in db.StockLots on movement.StockLotId equals lot.Id
-            where movement.WarehouseId == warehouseId && movement.TenantAccountId == location.TenantAccountId &&
+            where movement.WarehouseId == warehouseId && movement.Type == StockMovementType.Out &&
+                movement.TenantAccountId == location.TenantAccountId &&
                 movement.TenantAccountId == lot.TenantAccountId
             orderby movement.MovementDateUtc descending, movement.Id
             select new { movement.Id, movement.MovementDateUtc, movement.Quantity, movement.ReferenceNo,

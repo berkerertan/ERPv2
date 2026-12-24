@@ -14,6 +14,8 @@ public sealed class DeleteStockMovementCommandHandler(IStockMovementRepository s
             ?? throw new NotFoundException("Stock movement not found.");
         if (movement.StockLotId.HasValue || movement.WarehouseLocationId.HasValue)
             throw new ConflictException("Raf ve lot çıkışı doğrudan değiştirilemez veya silinemez.");
+        if (movement.SalesOrderItemId.HasValue || movement.ReturnItemId.HasValue)
+            throw new ConflictException("Satış veya iade hareketi tek başına silinemez.");
         if (movement.TransferRequestId.HasValue) throw new ConflictException("Transfer hareketi tek başına silinemez.");
         if (movement.PurchaseReceiptId.HasValue) throw new ConflictException("Mal kabulü hareketi tek başına silinemez.");
         if (movement.Reason is StockMovementReason.ProductionConsumption or StockMovementReason.ProductionReceipt or StockMovementReason.ProductionWaste)

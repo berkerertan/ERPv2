@@ -148,6 +148,7 @@ public sealed class ApproveSalesOrderCommandHandler(
             TenantAccountId = order.TenantAccountId,
             WarehouseId = order.WarehouseId,
             ProductId = item.ProductId,
+            SalesOrderItemId = item.Id,
             WarehouseLocationId = source?.WarehouseLocationId,
             StockLotId = source?.StockLotId,
             Type = StockMovementType.Out,

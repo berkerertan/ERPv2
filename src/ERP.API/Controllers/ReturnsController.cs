@@ -22,6 +22,8 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
             return BadRequest("Geçerli bir iade miktarı ve işlem kimliği girin.");
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
+        await dbContext.WaybillItems.Where(i => i.Id == lineId)
+            .ExecuteUpdateAsync(set => set.SetProperty(i => i.Quantity, i => i.Quantity), token);
         var line = await dbContext.WaybillItems.SingleOrDefaultAsync(i => i.Id == lineId && i.SalesOrderItemId != null, token);
         if (line is null) return NotFound();
         var shipment = await dbContext.Waybills.SingleOrDefaultAsync(w => w.Id == line.WaybillId, token);
@@ -40,6 +42,23 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
         if (request.Quantity > line.Quantity - quantities.Sum())
             return Conflict("İade miktarı teslim edilen ve henüz iade alınmamış miktarı aşıyor.");
 
+        StockMovement? source = null;
+        if (line.SourceMovementId is Guid sourceId)
+        {
+            source = await dbContext.StockMovements.AsNoTracking().SingleOrDefaultAsync(m => m.Id == sourceId &&
+                m.SalesOrderItemId == line.SalesOrderItemId && m.WarehouseId == shipment.WarehouseId &&
+                m.ProductId == line.ProductId && m.TenantAccountId == shipment.TenantAccountId, token);
+            if (source is null) return Conflict("Sevkiyatın stok çıkışı bulunamadı.");
+            if (source.StockLotId.HasValue)
+            {
+                var shelf = await dbContext.WarehouseLotBalances.SingleOrDefaultAsync(b =>
+                    b.StockLotId == source.StockLotId && b.WarehouseLocationId == source.WarehouseLocationId &&
+                    b.TenantAccountId == shipment.TenantAccountId, token);
+                if (shelf is null) return Conflict("İade için kaynak raf ve lot bulunamadı.");
+                shelf.Quantity += request.Quantity;
+                shelf.UpdatedAtUtc = DateTime.UtcNow;
+            }
+        }
         var account = await dbContext.CariAccounts.SingleOrDefaultAsync(c => c.Id == shipment.CariAccountId, token);
         if (account is null) return Conflict("İrsaliyenin cari hesabı bulunamadı.");
         var receipt = new Return
@@ -59,6 +78,8 @@ public sealed class ReturnsController(ErpDbContext dbContext) : ControllerBase
         dbContext.Returns.Add(receipt);
         dbContext.StockMovements.Add(new StockMovement
         {
+            ReturnItemId = receipt.Items.Single().Id,
+            WarehouseLocationId = source?.WarehouseLocationId, StockLotId = source?.StockLotId,
             WarehouseId = receipt.WarehouseId, ProductId = line.ProductId, Quantity = request.Quantity,
             UnitPrice = line.UnitPrice, Type = StockMovementType.In, Reason = StockMovementReason.ReturnIn,
             ReferenceNo = receipt.ReturnNo, MovementDateUtc = receipt.ReturnDateUtc

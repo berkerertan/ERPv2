@@ -262,7 +262,8 @@ public sealed class InvoicesController(ErpDbContext dbContext, IBusinessActivity
             if (shipment.Status is not (WaybillStatus.Shipped or WaybillStatus.Delivered) || shipment.Items.Count == 0 ||
                 shipment.Items.Any(i => !i.SalesOrderItemId.HasValue || !orderLines.Contains(i.SalesOrderItemId.Value)))
                 return Conflict("Bu irsaliye siparişten faturalanamaz.");
-            lines = shipment.Items.Select(i => (i.ProductId, i.Quantity, i.UnitPrice)).ToList();
+            lines = shipment.Items.GroupBy(i => new { i.SalesOrderItemId, i.ProductId, i.UnitPrice })
+                .Select(g => (g.Key.ProductId, g.Sum(i => i.Quantity), g.Key.UnitPrice)).ToList();
         }
         var productIds = lines.Select(x => x.ProductId).Distinct().ToList();
         var products = await dbContext.Products

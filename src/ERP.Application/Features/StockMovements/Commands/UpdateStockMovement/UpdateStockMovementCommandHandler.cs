@@ -15,6 +15,8 @@ public sealed class UpdateStockMovementCommandHandler(
     {
         var movement = await stockMovementRepository.GetByIdAsync(request.StockMovementId, cancellationToken)
             ?? throw new NotFoundException("Stock movement not found.");
+        if (movement.SalesOrderItemId.HasValue || movement.ReturnItemId.HasValue)
+            throw new ConflictException("Satış veya iade hareketi tek başına değiştirilemez.");
         if (movement.StockLotId.HasValue || movement.WarehouseLocationId.HasValue)
             throw new ConflictException("Raf ve lot çıkışı doğrudan değiştirilemez veya silinemez.");
         if (movement.TransferRequestId.HasValue) throw new ConflictException("Transfer hareketi tek başına değiştirilemez.");
