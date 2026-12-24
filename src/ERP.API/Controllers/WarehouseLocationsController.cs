@@ -90,6 +90,62 @@ public sealed class WarehouseLocationsController(ErpDbContext db, IStockMovement
 
     public sealed record IssueRequest(Guid LocationId, Guid LotId, decimal Quantity, string? ReferenceNo);
 
+    [HttpGet("lots/{lotId:guid}/trace")]
+    public async Task<IActionResult> Trace(Guid warehouseId, Guid lotId, CancellationToken token, int page = 1)
+    {
+        if (page is < 1 or > 100000) return BadRequest("Geçerli bir sayfa seçin.");
+        var warehouse = await db.Warehouses.AsNoTracking().SingleOrDefaultAsync(w => w.Id == warehouseId, token);
+        if (warehouse is null) return NotFound();
+        var tenant = warehouse.TenantAccountId;
+        var lot = await db.StockLots.AsNoTracking().SingleOrDefaultAsync(l => l.Id == lotId && l.TenantAccountId == tenant, token);
+        if (lot is null) return NotFound();
+        var stockRows = await (from balance in db.WarehouseLotBalances
+            join shelf in db.WarehouseLocations on balance.WarehouseLocationId equals shelf.Id
+            join depot in db.Warehouses on shelf.WarehouseId equals depot.Id
+            where balance.StockLotId == lotId && balance.TenantAccountId == tenant && shelf.TenantAccountId == tenant &&
+                depot.TenantAccountId == tenant && balance.Quantity > 0
+            orderby depot.Name, shelf.Code
+            select new { WarehouseName = depot.Name, LocationCode = shelf.Code, balance.Quantity,
+                Reserved = db.SalesLotReservations.Where(r => r.BalanceId == balance.Id && r.TenantAccountId == tenant)
+                    .Sum(r => (decimal?)r.Quantity) ?? 0m }).ToListAsync(token);
+
+        const int pageSize = 50;
+        var skip = (page - 1) * pageSize;
+        var movements = db.StockMovements.AsNoTracking().Where(m => m.StockLotId == lotId && m.TenantAccountId == tenant);
+        var receipts = await (from movement in movements
+            join item in db.PurchaseOrderItems on movement.PurchaseOrderItemId equals (Guid?)item.Id
+            join order in db.PurchaseOrders on item.PurchaseOrderId equals order.Id
+            join supplier in db.CariAccounts on order.SupplierCariAccountId equals supplier.Id
+            join depot in db.Warehouses on movement.WarehouseId equals depot.Id
+            where movement.Type == StockMovementType.In && item.TenantAccountId == tenant && order.TenantAccountId == tenant &&
+                supplier.TenantAccountId == tenant && depot.TenantAccountId == tenant
+            orderby movement.MovementDateUtc descending, movement.Id
+            select new { order.OrderNo, SupplierName = supplier.Name, WarehouseName = depot.Name,
+                movement.PurchaseReceiptId, movement.MovementDateUtc, movement.Quantity,
+                Reversed = movements.Any(r => r.PurchaseReceiptId == movement.PurchaseReceiptId &&
+                    r.PurchaseOrderItemId == item.Id && r.Type == StockMovementType.Out) })
+            .Skip(skip).Take(pageSize + 1).ToListAsync(token);
+        var shipments = await (from movement in movements
+            join line in db.WaybillItems on movement.Id equals line.SourceMovementId
+            join document in db.Waybills on line.WaybillId equals document.Id
+            join customer in db.CariAccounts on document.CariAccountId equals customer.Id
+            join depot in db.Warehouses on document.WarehouseId equals depot.Id
+            where line.TenantAccountId == tenant && document.TenantAccountId == tenant && customer.TenantAccountId == tenant &&
+                depot.TenantAccountId == tenant && (document.Status == WaybillStatus.Shipped || document.Status == WaybillStatus.Delivered)
+            orderby document.ShipDateUtc descending, line.Id
+            select new { document.WaybillNo, document.ShipDateUtc, CustomerName = customer.Name, WarehouseName = depot.Name,
+                OrderNo = movement.ReferenceNo, line.Quantity, Delivered = document.Status == WaybillStatus.Delivered,
+                Returned = db.ReturnItems.Where(r => r.WaybillItemId == line.Id && r.TenantAccountId == tenant)
+                    .Sum(r => (decimal?)r.Quantity) ?? 0m })
+            .Skip(skip).Take(pageSize + 1).ToListAsync(token);
+        return Ok(new
+        {
+            lot.LotNo, lot.ExpiryDate, stock = stockRows, page,
+            receipts = receipts.Take(pageSize), shipments = shipments.Take(pageSize),
+            hasMore = receipts.Count > pageSize || shipments.Count > pageSize
+        });
+    }
+
     [HttpGet("issues")]
     public async Task<IActionResult> Issues(Guid warehouseId, CancellationToken token)
     {
@@ -98,6 +154,7 @@ public sealed class WarehouseLocationsController(ErpDbContext db, IStockMovement
             join location in db.WarehouseLocations on movement.WarehouseLocationId equals location.Id
             join lot in db.StockLots on movement.StockLotId equals lot.Id
             where movement.WarehouseId == warehouseId && movement.Type == StockMovementType.Out &&
+                movement.Reason != StockMovementReason.PurchaseReceiptReversal &&
                 movement.TenantAccountId == location.TenantAccountId &&
                 movement.TenantAccountId == lot.TenantAccountId
             orderby movement.MovementDateUtc descending, movement.Id

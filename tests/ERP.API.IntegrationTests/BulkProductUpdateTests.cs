@@ -858,6 +858,13 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(2m, finalStock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == product).GetProperty("balance").GetDecimal());
         using var finalAccount = JsonDocument.Parse(await client.GetStringAsync("/api/cari-accounts/" + buyer));
         Assert.Equal(160m, finalAccount.RootElement.GetProperty("currentBalance").GetDecimal());
+        var tracedLot = shelfRows.Single(x => x.GetProperty("lotNo").GetString() == "L2").GetProperty("lotId").GetGuid();
+        using var trace = JsonDocument.Parse(await client.GetStringAsync(path + $"/lots/{tracedLot}/trace"));
+        var shipments = trace.RootElement.GetProperty("shipments").EnumerateArray().ToArray();
+        Assert.Equal(secondLot.GetProperty("quantity").GetDecimal(), shipments.Sum(x => x.GetProperty("quantity").GetDecimal()));
+        var delivered = Assert.Single(shipments, x => x.GetProperty("delivered").GetBoolean());
+        Assert.Equal("Alıcı", delivered.GetProperty("customerName").GetString());
+        Assert.Equal(1m, delivered.GetProperty("returned").GetDecimal());
     }
 
     [Fact]
@@ -1493,6 +1500,75 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(newProduct, zeroStock.GetProperty("productId").GetGuid());
         Assert.Equal(0m, zeroStock.GetProperty("currentQuantity").GetDecimal());
         Assert.Equal(1m, zeroStock.GetProperty("missingQuantity").GetDecimal());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PurchaseReceiptTracesSupplierAndProtectsReservedShelfStock(bool useSqlite)
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: useSqlite);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var branch = await CreateBranchAsync(client, await CreateCompanyAsync(client));
+        var warehouseId = await CreateWarehouseAsync(client, branch);
+        var otherWarehouse = await CreateWarehouseAsync(client, branch, "LOT-OTHER");
+        var productId = await CreateProductAsync(client, "RCV-LOT", "Palet");
+        async Task<Guid> Create(string url, object body)
+        {
+            using var response = await client.PostAsJsonAsync(url, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var supplierCariAccountId = await Create("/api/cari-accounts", new { code = "RCV-S", name = "Tedarikçi", type = 2 });
+        var buyer = await Create("/api/cari-accounts", new { code = "RCV-B", name = "Alıcı", type = 1 });
+        var locations = $"/api/warehouses/{warehouseId}/locations";
+        var shelf = await Create(locations, new { code = "A", name = "Raf" });
+        var otherShelf = await Create($"/api/warehouses/{otherWarehouse}/locations", new { code = "A", name = "Raf" });
+        var lotId = await Create(locations + "/lots", new { productId, lotNo = "LOT-A" });
+        var expired = await Create(locations + "/lots", new { productId, lotNo = "OLD", expiryDate = "2020-01-01" });
+        var items = new[] { new { productId, quantity = 5m, unitPrice = 10m } };
+        var orderId = await Create("/api/purchase-orders", new { orderNo = "PO-LOT", warehouseId, supplierCariAccountId, items });
+        var path = $"/api/purchase-orders/{orderId}";
+        (await client.PostAsync(path + "/approve?receiveSeparately=true", null)).EnsureSuccessStatusCode();
+        var receipts = path + "/receipts";
+        using var progress = JsonDocument.Parse(await client.GetStringAsync(receipts));
+        var orderLineId = progress.RootElement.GetProperty("lines")[0].GetProperty("orderLineId").GetGuid();
+        Assert.Equal(shelf, progress.RootElement.GetProperty("locations")[0].GetProperty("id").GetGuid());
+        var requestId = Guid.NewGuid();
+        Task<HttpResponseMessage> Receive(Guid lot, Guid locationId) => client.PostAsJsonAsync(receipts, new
+        {
+            requestId, lines = new[] { new { orderLineId, quantity = 5m, lotId = lot, locationId } }
+        });
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(lotId, otherShelf)).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(expired, shelf)).StatusCode);
+        (await Receive(lotId, shelf)).EnsureSuccessStatusCode();
+        (await Receive(lotId, shelf)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await Receive(expired, shelf)).StatusCode);
+        using var posted = JsonDocument.Parse(await client.GetStringAsync(receipts));
+        Assert.Equal("LOT-A", posted.RootElement.GetProperty("history")[0].GetProperty("lines")[0].GetProperty("lotNo").GetString());
+        var tracePath = locations + $"/lots/{lotId}/trace";
+        using var trace = JsonDocument.Parse(await client.GetStringAsync(tracePath));
+        Assert.Equal("Tedarikçi", trace.RootElement.GetProperty("receipts")[0].GetProperty("supplierName").GetString());
+        Assert.Equal(5m, trace.RootElement.GetProperty("stock")[0].GetProperty("quantity").GetDecimal());
+        using var balances = JsonDocument.Parse(await client.GetStringAsync(locations + "/balances"));
+        var balanceId = balances.RootElement[0].GetProperty("id").GetGuid();
+        var salesOrder = await Create("/api/sales-orders", new { orderNo = "SO-LOT", warehouseId, customerCariAccountId = buyer, items });
+        var sales = $"/api/sales-orders/{salesOrder}";
+        (await client.PutAsJsonAsync(sales + "/lot-reservation", new[] { new { balanceId, quantity = 5m } })).EnsureSuccessStatusCode();
+        var reverse = $"{receipts}/{requestId}/reverse";
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsync(reverse, null)).StatusCode);
+        (await client.DeleteAsync(sales + "/reservation")).EnsureSuccessStatusCode();
+        (await client.PostAsync(reverse, null)).EnsureSuccessStatusCode();
+        (await client.PostAsync(reverse, null)).EnsureSuccessStatusCode();
+        using var after = JsonDocument.Parse(await client.GetStringAsync(tracePath));
+        Assert.Empty(after.RootElement.GetProperty("stock").EnumerateArray());
+        Assert.True(after.RootElement.GetProperty("receipts")[0].GetProperty("reversed").GetBoolean());
+        using var supplier = JsonDocument.Parse(await client.GetStringAsync($"/api/cari-accounts/{supplierCariAccountId}"));
+        Assert.Equal(0m, supplier.RootElement.GetProperty("currentBalance").GetDecimal());
+        using var other = factory.CreateClient();
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(other, "demo.tier2", "Test123!"));
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await other.GetAsync(tracePath)).StatusCode);
     }
 
     [Fact]
