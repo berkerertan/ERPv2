@@ -212,25 +212,38 @@ public sealed class SalesOrdersController(IMediator mediator, ErpDbContext dbCon
         CancellationToken token)
     {
         // Resolve the warehouse before taking any order lock, then verify it under the transaction.
-        var warehouseId = await dbContext.SalesOrders.Where(x => x.Id == id)
-            .Select(x => (Guid?)x.WarehouseId).SingleOrDefaultAsync(token);
-        if (warehouseId is null) return NotFound();
+        var scope = await dbContext.SalesOrders.Where(x => x.Id == id)
+            .Select(x => new { x.WarehouseId, x.TenantAccountId }).SingleOrDefaultAsync(token);
+        if (scope is null) return NotFound();
         await using var transaction = await dbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token);
         try
         {
-            if (await dbContext.Warehouses.Where(x => x.Id == warehouseId)
+            // Serializable reservation sums can scan orders and lot allocations from other warehouses.
+            // Queue the writers before they acquire row locks. SQL Server releases this lock with the transaction.
+            if (dbContext.Database.IsSqlServer())
+            {
+                var resource = $"SalesStock:{scope.TenantAccountId}";
+                await dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+                    DECLARE @result int;
+                    EXEC @result = sys.sp_getapplock @Resource = {resource}, @LockMode = 'Exclusive',
+                        @LockOwner = 'Transaction', @LockTimeout = 10000;
+                    IF @result < 0 THROW 51001, 'Sales stock lock unavailable', 1;
+                    """, token);
+            }
+            if (await dbContext.Warehouses.Where(x => x.Id == scope.WarehouseId)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.Code, x => x.Code), token) == 0)
                 return NotFound();
             await dbContext.SalesOrders.Where(x => x.Id == id)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.StockReserved, x => x.StockReserved), token);
             var order = await dbContext.SalesOrders.SingleOrDefaultAsync(x => x.Id == id, token);
             if (order is null) return NotFound();
-            if (order.WarehouseId != warehouseId) return Conflict("Sipariş deposu değişti. Siparişi yenileyin.");
+            if (order.WarehouseId != scope.WarehouseId || order.TenantAccountId != scope.TenantAccountId)
+                return Conflict("Sipariş deposu değişti. Siparişi yenileyin.");
             var result = await operation(order);
             if (result is NoContentResult) await transaction.CommitAsync(token);
             return result;
         }
-        catch (Exception ex) when (ex.GetBaseException() is Microsoft.Data.SqlClient.SqlException { Number: 1205 })
+        catch (Exception ex) when (ex.GetBaseException() is Microsoft.Data.SqlClient.SqlException { Number: 1205 or 51001 })
         {
             return Conflict("Stok eşzamanlı değişti. Siparişi yenileyip tekrar deneyin.");
         }

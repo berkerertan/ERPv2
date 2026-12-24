@@ -810,6 +810,74 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task ConcurrentLotReservationsRespectEachWarehouseCapacity()
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var branch = await CreateBranchAsync(client, await CreateCompanyAsync(client));
+        var product = await CreateProductAsync(client, "MULTI-LOT", "Ortak ürün");
+        async Task<Guid> Create(string url, object body)
+        {
+            using var response = await client.PostAsJsonAsync(url, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+
+        var buyer = await Create("/api/cari-accounts", new { code = "MULTI-C", name = "Alıcı", type = 1 });
+        var requests = new List<(Guid Warehouse, Guid Order, Guid Balance)>();
+        var capacities = new Dictionary<Guid, int>();
+        Guid lot = default;
+        for (var index = 1; index <= 4; index++)
+        {
+            var warehouse = await CreateWarehouseAsync(client, branch, $"MULTI-{index}");
+            var path = $"/api/warehouses/{warehouse}/locations";
+            var shelf = await Create(path, new { code = "A1", name = "Raf" });
+            if (lot == default) lot = await Create(path + "/lots", new { productId = product, lotNo = "L1" });
+            var capacity = 2 * index;
+            capacities.Add(warehouse, capacity);
+            await Create("/api/stock-movements", new { warehouseId = warehouse, productId = product, type = 1, quantity = capacity, unitPrice = 20m });
+            (await client.PostAsJsonAsync(path + "/placements", new { lotId = lot, targetLocationId = shelf, quantity = capacity })).EnsureSuccessStatusCode();
+            using var balances = JsonDocument.Parse(await client.GetStringAsync(path + "/balances"));
+            var balance = balances.RootElement[0].GetProperty("id").GetGuid();
+            for (var n = 0; n < 12; n++)
+            {
+                var order = await Create("/api/sales-orders", new { orderNo = $"MULTI-{index}-{n}", warehouseId = warehouse,
+                    customerCariAccountId = buyer, items = new[] { new { productId = product, quantity = 1m, unitPrice = 20m } } });
+                requests.Add((warehouse, order, balance));
+            }
+        }
+
+        var results = await Task.WhenAll(requests.Select(async request =>
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            using var response = await client.PutAsJsonAsync($"/api/sales-orders/{request.Order}/lot-reservation",
+                new[] { new { balanceId = request.Balance, quantity = 1m } });
+            var duration = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            var reason = await response.Content.ReadAsStringAsync();
+            return (request.Warehouse, response.StatusCode, Duration: duration, Reason: reason);
+        }));
+        var durations = results.Select(x => x.Duration).Order().ToArray();
+        foreach (var group in results.GroupBy(x => x.Reason))
+            output.WriteLine($"{group.Count()} responses: {group.Key}");
+        Assert.All(results.Where(x => x.StatusCode == System.Net.HttpStatusCode.Conflict),
+            x => Assert.Contains("Raf, lot, ürün veya kullanılabilir miktar uygun değil.", x.Reason));
+        output.WriteLine($"48 requests, p95 {durations[45]:F1} ms, max {durations[^1]:F1} ms, status counts {string.Join(", ", results.GroupBy(x => x.StatusCode).Select(g => $"{g.Key}: {g.Count()}"))}");
+        using var orders = JsonDocument.Parse(await client.GetStringAsync("/api/sales-orders"));
+        foreach (var (warehouse, capacity) in capacities)
+        {
+            var group = results.Where(x => x.Warehouse == warehouse).ToArray();
+            Assert.Equal(capacity, group.Count(x => x.StatusCode == System.Net.HttpStatusCode.NoContent));
+            Assert.Equal(12 - capacity, group.Count(x => x.StatusCode == System.Net.HttpStatusCode.Conflict));
+            Assert.Equal(capacity, orders.RootElement.EnumerateArray().Count(x =>
+                x.GetProperty("warehouseId").GetGuid() == warehouse && x.GetProperty("stockReserved").GetBoolean()));
+            using var stock = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/balances?warehouseId={warehouse}"));
+            Assert.Equal(capacity, stock.RootElement.EnumerateArray().Single(x =>
+                x.GetProperty("productId").GetGuid() == product).GetProperty("balance").GetDecimal());
+        }
+    }
+
+    [Fact]
     public async Task ConcurrentReservationsCannotOversellTheSameStock()
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true);
