@@ -1122,7 +1122,7 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         var clientRequestId = Guid.NewGuid().ToString("N");
         Task<HttpResponseMessage> Apply(Guid warehouse) => client.PostAsJsonAsync("/api/stock-movements/inventory-count",
             new { warehouseId = warehouse, clientRequestId, referenceNo = new string('R', 80),
-                items = new[] { new { productId, countedQuantity = 4 } } });
+                items = new[] { new { productId, countedQuantity = 4, expectedQuantity = 0 } } });
 
         using var first = await Apply(warehouseId);
         first.EnsureSuccessStatusCode();
@@ -1135,7 +1135,20 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
         Assert.Equal(count, await retry.Content.ReadFromJsonAsync<ApplyInventoryCountResponse>());
         using var wrongWarehouse = await Apply(Guid.NewGuid());
         Assert.Equal(System.Net.HttpStatusCode.Conflict, wrongWarehouse.StatusCode);
+        var otherProduct = await CreateProductAsync(client, "COUNT-OTHER", "İkinci ürün");
+        using var stale = await client.PostAsJsonAsync("/api/stock-movements/inventory-count", new
+        {
+            warehouseId, clientRequestId = Guid.NewGuid().ToString("N"),
+            items = new[]
+            {
+                new { productId = otherProduct, countedQuantity = 3, expectedQuantity = 0 },
+                new { productId, countedQuantity = 4, expectedQuantity = 4 }
+            }
+        });
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("COUNT-RETRY", await stale.Content.ReadAsStringAsync());
         using var stock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.DoesNotContain(stock.RootElement.EnumerateArray(), row => row.GetProperty("productId").GetGuid() == otherProduct);
         Assert.Equal(6, stock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == productId)
             .GetProperty("balance").GetDecimal());
         using var history = JsonDocument.Parse(await client.GetStringAsync($"/api/stock-movements/inventory-count-sessions/{count!.SessionId}"));

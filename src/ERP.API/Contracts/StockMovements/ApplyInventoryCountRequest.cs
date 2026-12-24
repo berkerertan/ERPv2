@@ -11,7 +11,8 @@ public sealed record ApplyInventoryCountRequest(
 
 public sealed record ApplyInventoryCountItemRequest(
     Guid ProductId,
-    decimal CountedQuantity);
+    decimal CountedQuantity,
+    decimal? ExpectedQuantity = null);
 
 public sealed record ApplyInventoryCountResponse(
     Guid SessionId,

@@ -15,4 +15,5 @@ public sealed record ApplyInventoryCountCommand(
 
 public sealed record ApplyInventoryCountItem(
     Guid ProductId,
-    decimal CountedQuantity);
+    decimal CountedQuantity,
+    decimal? ExpectedQuantity = null);

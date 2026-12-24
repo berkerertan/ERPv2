@@ -118,7 +118,7 @@ public sealed class StockMovementsController(IMediator mediator, IMediaStorageSe
                 request.LocationCode,
                 currentUserId,
                 currentUserName,
-                request.Items.Select(x => new ApplyInventoryCountItem(x.ProductId, x.CountedQuantity)).ToList()),
+                request.Items.Select(x => new ApplyInventoryCountItem(x.ProductId, x.CountedQuantity, x.ExpectedQuantity)).ToList()),
             cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);

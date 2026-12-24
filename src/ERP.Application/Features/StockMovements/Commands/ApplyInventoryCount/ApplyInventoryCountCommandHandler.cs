@@ -46,7 +46,10 @@ public sealed class ApplyInventoryCountCommandHandler(
             .GroupBy(x => x.ProductId)
             .Select(group => new ApplyInventoryCountItem(
                 group.Key,
-                group.Sum(x => x.CountedQuantity)))
+                group.Sum(x => x.CountedQuantity),
+                group.Select(x => x.ExpectedQuantity).Distinct().Count() == 1
+                    ? group.First().ExpectedQuantity
+                    : throw new ConflictException("Aynı ürün için farklı stok bakiyeleri gönderildi.")))
             .ToList();
 
         if (normalizedItems.Count == 0)
@@ -75,6 +78,9 @@ public sealed class ApplyInventoryCountCommandHandler(
                 request.WarehouseId,
                 item.ProductId,
                 cancellationToken);
+
+            if (item.ExpectedQuantity is decimal expected && expected != systemQuantity)
+                throw new ConflictException($"{product.Code} stok miktarı {expected} → {systemQuantity} değişti. Sayımı yeniden kontrol edin.");
 
             var difference = item.CountedQuantity - systemQuantity;
             sessionItems.Add(new InventoryCountSessionItem
