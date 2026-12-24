@@ -42,7 +42,10 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
             where balanceIds.Contains(balance.Id) && location.WarehouseId == order.WarehouseId && location.IsActive &&
                 balance.TenantAccountId == order.TenantAccountId && location.TenantAccountId == order.TenantAccountId &&
                 lot.TenantAccountId == order.TenantAccountId
-            select new LotPick(balance, lot.ProductId, lot.ExpiryDate)).ToListAsync(token);
+            select new LotPick(balance, lot.ProductId, lot.ExpiryDate,
+                balance.Quantity - _dbContext.SalesLotReservations
+                    .Where(r => r.BalanceId == balance.Id && r.SalesOrderId != order.Id && r.TenantAccountId == order.TenantAccountId)
+                    .Sum(r => r.Quantity))).ToListAsync(token);
     }
 
     public async Task<decimal> GetAvailableQuantityAsync(Guid warehouseId, Guid productId, Guid? excludedSalesOrderId, CancellationToken cancellationToken = default)
@@ -60,7 +63,14 @@ public sealed class StockMovementRepository : EfRepository<StockMovement>, IStoc
             where location.WarehouseId == warehouseId && lot.ProductId == productId &&
                 balance.TenantAccountId == location.TenantAccountId && lot.TenantAccountId == balance.TenantAccountId
             select balance.Quantity).SumAsync(cancellationToken);
-        return physical - reserved - placed;
+        var reservedOnShelves = await (from reservation in _dbContext.SalesLotReservations
+            join balance in _dbContext.WarehouseLotBalances on reservation.BalanceId equals balance.Id
+            join lot in _dbContext.StockLots on balance.StockLotId equals lot.Id
+            join order in _dbContext.SalesOrders on reservation.SalesOrderId equals order.Id
+            where order.WarehouseId == warehouseId && lot.ProductId == productId && order.Id != excludedSalesOrderId &&
+                order.StockReserved && order.Status == OrderStatus.Draft && reservation.TenantAccountId == order.TenantAccountId
+            select reservation.Quantity).SumAsync(cancellationToken);
+        return physical - placed - (reserved - reservedOnShelves);
     }
 
     public async Task<decimal> GetCurrentQuantityAsync(Guid warehouseId, Guid productId, CancellationToken cancellationToken = default)

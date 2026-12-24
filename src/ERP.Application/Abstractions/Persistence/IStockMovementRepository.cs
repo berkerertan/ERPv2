@@ -5,7 +5,7 @@ namespace ERP.Application.Abstractions.Persistence;
 
 public sealed record WarehouseProductBalance(Guid WarehouseId, Guid ProductId, decimal Quantity);
 
-public sealed record LotPick(WarehouseLotBalance Balance, Guid ProductId, DateOnly? ExpiryDate);
+public sealed record LotPick(WarehouseLotBalance Balance, Guid ProductId, DateOnly? ExpiryDate, decimal Available);
 
 public interface IStockMovementRepository : IRepository<StockMovement>
 {

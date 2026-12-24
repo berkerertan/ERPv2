@@ -38,7 +38,7 @@ public sealed class ApproveSalesOrderCommandHandler(
         var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(3));
         foreach (var lot in lots)
         {
-            if (lot.ExpiryDate < today || lot.Balance.Quantity < quantities[lot.Balance.Id] ||
+            if (lot.ExpiryDate < today || lot.Available < quantities[lot.Balance.Id] ||
                 !order.Items.Any(x => x.ProductId == lot.ProductId))
                 throw new ConflictException("Lot tarihi, ürün veya raftaki miktar uygun değil.");
         }

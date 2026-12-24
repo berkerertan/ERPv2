@@ -124,7 +124,7 @@ public sealed class WarehouseLocationsController(ErpDbContext db, IStockMovement
             return Conflict("Son kullanma tarihi geçmiş lot çıkışı yapılamaz.");
         var balance = await db.WarehouseLotBalances.SingleOrDefaultAsync(x => x.WarehouseLocationId == location.Id &&
             x.StockLotId == lot.Id && x.TenantAccountId == warehouse.TenantAccountId, token);
-        if (balance is null || balance.Quantity < request.Quantity ||
+        if (balance is null || await AvailableOnShelf(balance, token) < request.Quantity ||
             await stock.GetCurrentQuantityAsync(warehouseId, lot.ProductId, token) < request.Quantity)
             return Conflict("Raf veya fiziksel stok miktarı yetersiz.");
         balance.Quantity -= request.Quantity;
@@ -162,7 +162,7 @@ public sealed class WarehouseLocationsController(ErpDbContext db, IStockMovement
         var source = balances.SingleOrDefault(x => x.WarehouseLocationId == request.SourceLocationId);
         if (request.SourceLocationId.HasValue)
         {
-            if (source is null || source.Quantity < request.Quantity) return Conflict("Kaynak rafta miktar yetersiz.");
+            if (source is null || await AvailableOnShelf(source, token) < request.Quantity) return Conflict("Kaynak rafta miktar yetersiz.");
         }
         else
         {
@@ -184,5 +184,12 @@ public sealed class WarehouseLocationsController(ErpDbContext db, IStockMovement
         await db.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return NoContent();
+    }
+
+    private async Task<decimal> AvailableOnShelf(WarehouseLotBalance balance, CancellationToken token)
+    {
+        var reserved = await db.SalesLotReservations.Where(x => x.BalanceId == balance.Id &&
+            x.TenantAccountId == balance.TenantAccountId).SumAsync(x => x.Quantity, token);
+        return balance.Quantity - reserved;
     }
 }

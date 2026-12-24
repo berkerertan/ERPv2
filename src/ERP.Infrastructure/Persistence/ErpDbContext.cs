@@ -62,6 +62,7 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
     public DbSet<SupplierQuoteRequestItem> SupplierQuoteRequestItems => Set<SupplierQuoteRequestItem>();
     public DbSet<SupplierQuoteOffer> SupplierQuoteOffers => Set<SupplierQuoteOffer>();
     public DbSet<SupplierQuoteOfferItem> SupplierQuoteOfferItems => Set<SupplierQuoteOfferItem>();
+    public DbSet<SalesLotReservation> SalesLotReservations => Set<SalesLotReservation>();
     public DbSet<SalesOrder> SalesOrders => Set<SalesOrder>();
     public DbSet<SalesOrderItem> SalesOrderItems => Set<SalesOrderItem>();
     public DbSet<FinanceMovement> FinanceMovements => Set<FinanceMovement>();
@@ -943,6 +944,17 @@ public sealed class ErpDbContext(DbContextOptions<ErpDbContext> options, ICurren
                 .HasForeignKey(x => x.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            ConfigureTenantEntity(builder);
+        });
+
+        modelBuilder.Entity<SalesLotReservation>(builder =>
+        {
+            builder.ToTable("SalesLotReservations");
+            builder.Property(x => x.Quantity).HasPrecision(18, 3);
+            builder.HasIndex(x => new { x.TenantAccountId, x.SalesOrderId, x.BalanceId })
+                .IsUnique().HasFilter("[IsDeleted] = 0");
+            builder.HasOne<SalesOrder>().WithMany().HasForeignKey(x => x.SalesOrderId).OnDelete(DeleteBehavior.Restrict);
+            builder.HasOne<WarehouseLotBalance>().WithMany().HasForeignKey(x => x.BalanceId).OnDelete(DeleteBehavior.Restrict);
             ConfigureTenantEntity(builder);
         });
 

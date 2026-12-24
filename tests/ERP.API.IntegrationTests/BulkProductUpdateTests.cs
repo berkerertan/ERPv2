@@ -703,6 +703,62 @@ public sealed class BulkProductUpdateTests(ITestOutputHelper output)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task LotReservationsProtectShelfStockUntilReleaseOrApproval(bool useSqlite)
+    {
+        await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: useSqlite);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await LoginAsync(client, "demo", "Test123!"));
+        var warehouse = await CreateWarehouseAsync(client, await CreateBranchAsync(client, await CreateCompanyAsync(client)));
+        var product = await CreateProductAsync(client, "PICK-1", "Toplama");
+        var path = $"/api/warehouses/{warehouse}/locations";
+        async Task<Guid> Create(string url, object body)
+        {
+            using var response = await client.PostAsJsonAsync(url, body);
+            response.EnsureSuccessStatusCode();
+            return await DeserializeGuidAsync(response);
+        }
+        var buyer = await Create("/api/cari-accounts", new { code = "PICK-C", name = "Alıcı", type = 1 });
+        await Create("/api/stock-movements", new { warehouseId = warehouse, productId = product, type = 1, quantity = 10m, unitPrice = 20m });
+        var shelf = await Create(path, new { code = "A", name = "Raf" });
+        foreach (var lotNo in new[] { "L1", "L2" })
+        {
+            var lot = await Create(path + "/lots", new { productId = product, lotNo });
+            (await client.PostAsJsonAsync(path + "/placements", new { lotId = lot, targetLocationId = shelf, quantity = 3m })).EnsureSuccessStatusCode();
+        }
+        async Task<Guid> Order(string number, decimal quantity) => await Create("/api/sales-orders", new {
+            orderNo = number, warehouseId = warehouse, customerCariAccountId = buyer,
+            items = new[] { new { productId = product, quantity, unitPrice = 20m } }
+        });
+        var order = await Order("PICK-OUT", 5);
+        var other = await Order("PICK-OTHER", 5);
+        var url = $"/api/sales-orders/{order}";
+        using var candidates = JsonDocument.Parse(await client.GetStringAsync(url + "/picking"));
+        var picks = candidates.RootElement.EnumerateArray().Select(x => new { balanceId = x.GetProperty("balanceId").GetGuid(), quantity = 2m }).ToArray();
+        (await client.PutAsJsonAsync(url + "/lot-reservation", picks)).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync(url + "/lot-reservation", picks)).EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"/api/sales-orders/{other}/lot-reservation", picks)).StatusCode);
+        using var remaining = JsonDocument.Parse(await client.GetStringAsync($"/api/sales-orders/{other}/picking"));
+        Assert.All(remaining.RootElement.EnumerateArray(), row => Assert.Equal(1m, row.GetProperty("quantity").GetDecimal()));
+        using var own = JsonDocument.Parse(await client.GetStringAsync(url + "/picking"));
+        Assert.All(own.RootElement.EnumerateArray(), row => Assert.Equal(2m, row.GetProperty("reserved").GetDecimal()));
+        using var balances = JsonDocument.Parse(await client.GetStringAsync(path + "/balances"));
+        var lotId = balances.RootElement[0].GetProperty("lotId").GetGuid();
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path + "/issues",
+            new { locationId = shelf, lotId, quantity = 2m })).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path + "/placements",
+            new { sourceLocationId = shelf, lotId, quantity = 2m })).StatusCode);
+        (await client.DeleteAsync(url + "/reservation")).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync(url + "/lot-reservation", picks)).EnsureSuccessStatusCode();
+        (await client.PostAsync(url + "/approve", null)).EnsureSuccessStatusCode();
+        using var stock = JsonDocument.Parse(await client.GetStringAsync("/api/stock-movements/balances"));
+        Assert.Equal(5m, stock.RootElement.EnumerateArray().Single(x => x.GetProperty("productId").GetGuid() == product).GetProperty("balance").GetDecimal());
+        using var history = JsonDocument.Parse(await client.GetStringAsync(path + "/issues"));
+        Assert.Equal(4m, history.RootElement.EnumerateArray().Sum(x => x.GetProperty("quantity").GetDecimal()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task SalesPickingSplitsStockAndPreservesOtherReservations(bool useSqlite)
     {
         await using var factory = new ErpApiWebApplicationFactory(enforceAuthorization: true, useSqlite: useSqlite);

@@ -593,6 +593,14 @@ static async Task EnsureDatabaseMigratedAsync(WebApplication app, bool autoMigra
                     CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_WarehouseLotBalances_TenantAccountId_WarehouseLocationId_StockLotId ON WarehouseLotBalances(TenantAccountId, WarehouseLocationId, StockLotId);
+                CREATE TABLE IF NOT EXISTS SalesLotReservations (
+                    Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
+                    SalesOrderId TEXT NOT NULL REFERENCES SalesOrders(Id), BalanceId TEXT NOT NULL REFERENCES WarehouseLotBalances(Id),
+                    Quantity TEXT NOT NULL, CreatedAtUtc TEXT NOT NULL, UpdatedAtUtc TEXT, IsDeleted INTEGER NOT NULL DEFAULT 0, DeletedAtUtc TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_SalesLotReservations_TenantAccountId_SalesOrderId_BalanceId
+                    ON SalesLotReservations(TenantAccountId, SalesOrderId, BalanceId) WHERE IsDeleted = 0;
+                CREATE INDEX IF NOT EXISTS IX_SalesLotReservations_BalanceId ON SalesLotReservations(BalanceId);
                 CREATE TABLE IF NOT EXISTS CariOpenItems (
                     Id TEXT PRIMARY KEY NOT NULL, TenantAccountId TEXT NOT NULL REFERENCES TenantAccounts(Id),
                     CariAccountId TEXT NOT NULL REFERENCES CariAccounts(Id), SettlementType INTEGER NOT NULL,
